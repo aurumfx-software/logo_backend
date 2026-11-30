@@ -159,6 +159,10 @@ class SubscribeRequest(BaseModel):
         False,
         description="When True, applies remaining value from current plan(s) as credit toward a higher-tier plan.",
     )
+    cash_in_hand: bool = Field(
+        False,
+        description="When True, indicates payment will be made cash-in-hand and skips Razorpay verification.",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -197,6 +201,8 @@ class AdminAssignSubscriptionRequest(BaseModel):
     merchant_profile_id: Optional[int] = None
     payment_reference: Optional[str] = None
     amount_paid: Optional[Decimal] = None
+    renew: bool = False
+    upgrade: bool = False
 
 
 MERCHANT_PERMISSION_CATALOG: list[dict[str, str]] = [
