@@ -390,6 +390,10 @@ class AdminSendFundsResponse(BaseModel):
 class MerchantTopupOrderRequest(BaseModel):
     amount: Decimal = Field(..., gt=0, description="Top-up amount in INR")
     merchant_profile_id: Optional[int] = None
+    purpose: Optional[str] = Field(
+        None,
+        description="Set to SUBSCRIPTION when this payment is a plan fee, not wallet money.",
+    )
 
     @field_validator("amount")
     @classmethod

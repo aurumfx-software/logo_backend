@@ -209,6 +209,9 @@ def register_merchant(
         package_id=merchant_data.package_id,
         package_code=merchant_data.package_code,
     )
+    from app.services.wallet_service import WalletService
+
+    WalletService.prepare_new_merchant_wallet(db, user)
     db.refresh(merchant)
     grants = SubscriptionService.get_merchant_grants(db, merchant.id, user_id=user.id)
     return MerchantRegisterResponse(
@@ -284,6 +287,9 @@ def onboard_merchant(
             package_code=data.package_code,
         )
         db.refresh(merchant)
+    from app.services.wallet_service import WalletService
+
+    WalletService.prepare_new_merchant_wallet(db, user)
     grants = SubscriptionService.get_merchant_grants(db, merchant.id, user_id=user.id)
     return MerchantOnboardingResponse(
         message="Merchant onboarded successfully",

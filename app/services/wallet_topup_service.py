@@ -125,7 +125,8 @@ class WalletTopupService:
         if topup.status == WalletTopupStatus.PAID:
             return topup, topup.wallet_transaction_group_id or ""
 
-        if topup.failure_reason == "SUBSCRIPTION_CHECKOUT":
+        reason = str(topup.failure_reason or "").strip().upper()
+        if reason == "SUBSCRIPTION_CHECKOUT" or reason.startswith("SUBSCRIPTION"):
             now = datetime.now(timezone.utc)
             topup.status = WalletTopupStatus.PAID
             topup.razorpay_payment_id = razorpay_payment_id

@@ -105,6 +105,14 @@ _TXN_EAGER = (
 )
 
 
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 class WalletService:
     @staticmethod
     def _money(value: Decimal) -> Decimal:
@@ -1089,22 +1097,37 @@ class WalletService:
                 for r in db.query(WalletTopupOrder.razorpay_payment_id)
                 .filter(
                     WalletTopupOrder.user_id == user.id,
-                    WalletTopupOrder.failure_reason == "SUBSCRIPTION_CHECKOUT",
+                    WalletTopupOrder.failure_reason.ilike("SUBSCRIPTION%"),
                     WalletTopupOrder.razorpay_payment_id.isnot(None),
                 )
                 .all()
                 if r[0] and str(r[0]).strip()
             }
-            if not sub_refs:
-                return
 
+            from app.db.models.subscription import UserSubscription as _UserSub
+
+            paid_amounts = {
+                WalletService._money(row.amount_paid)
+                for row in db.query(UserSubscription)
+                .filter(UserSubscription.user_id == user.id, UserSubscription.amount_paid > 0)
+                .all()
+            }
+            sub_times = [
+                (_as_utc(row.created_at), WalletService._money(row.amount_paid))
+                for row in db.query(_UserSub)
+                .filter(_UserSub.user_id == user.id, _UserSub.amount_paid > 0)
+                .all()
+                if row.created_at
+            ]
             entries = (
                 db.query(WalletLedgerEntry)
                 .join(WalletTransaction, WalletLedgerEntry.transaction_id == WalletTransaction.id)
                 .filter(
                     WalletLedgerEntry.wallet_id == wallet.id,
                     WalletLedgerEntry.direction == WalletLedgerDirection.CREDIT,
-                    WalletTransaction.transaction_type == WalletTransactionType.WALLET_TOPUP,
+                    WalletTransaction.transaction_type.in_(
+                        [WalletTransactionType.WALLET_TOPUP, WalletTransactionType.ADMIN_CREDIT]
+                    ),
                 )
                 .all()
             )
@@ -1113,7 +1136,17 @@ class WalletService:
                 txn = entry.transaction
                 ref = str(getattr(txn, "reference_id", "") or "").strip()
                 note_str = str(entry.note or "")
-                matches_sub = (ref and ref in sub_refs) or any(sr in note_str for sr in sub_refs)
+                desc = str(getattr(txn, "description", "") or "")
+                matches_sub = (ref and ref in sub_refs) or any(sr and sr in note_str for sr in sub_refs)
+                matches_sub = matches_sub or "subscription" in desc.lower() or "subscription" in note_str.lower()
+                amt = WalletService._money(entry.amount)
+                txn_at = _as_utc(getattr(txn, "created_at", None))
+                if not matches_sub and amt in paid_amounts and txn_at is not None:
+                    matches_sub = any(
+                        paid == amt and abs((txn_at - sub_at).total_seconds()) <= 1800
+                        for sub_at, paid in sub_times
+                        if sub_at is not None
+                    )
                 if matches_sub and not note_str.startswith("[SUBSCRIPTION]"):
                     amt = WalletService._money(entry.amount)
                     wallet.balance = max(Decimal("0.00"), WalletService._money(wallet.balance) - amt)
@@ -1124,6 +1157,34 @@ class WalletService:
                 db.refresh(wallet)
         except Exception:
             pass
+
+    @staticmethod
+    def prepare_new_merchant_wallet(db: Session, user: User) -> Wallet:
+        """A newly created merchant starts at ₹0. Signup and plan payments are not wallet money."""
+        wallet = WalletService.ensure_wallet_for_user(db, user.id)
+        db.flush()
+        WalletService._clean_subscription_wallet_credits(db, user, wallet)
+        created = _as_utc(getattr(user, "created_at", None))
+        fresh = created is not None and (datetime.now(timezone.utc) - created) <= timedelta(minutes=15)
+        if not fresh:
+            return wallet
+        credits = (
+            db.query(WalletLedgerEntry)
+            .filter(
+                WalletLedgerEntry.wallet_id == wallet.id,
+                WalletLedgerEntry.direction == WalletLedgerDirection.CREDIT,
+            )
+            .all()
+        )
+        if credits or WalletService._money(wallet.balance) != Decimal("0.00"):
+            for entry in credits:
+                note = str(entry.note or "")
+                if not note.startswith("[SUBSCRIPTION]"):
+                    entry.note = f"[SUBSCRIPTION] {note or 'Opening credit removed'}".strip()[:500]
+            wallet.balance = Decimal("0.00")
+            db.commit()
+            db.refresh(wallet)
+        return wallet
 
     @staticmethod
     def get_my_wallet(db: Session, user: User) -> WalletResponse:
@@ -2425,6 +2486,7 @@ class WalletService:
         topup_req = WalletTopupCreateRequest(
             amount=payload.amount,
             merchant_profile_id=payload.merchant_profile_id,
+            purpose=getattr(payload, "purpose", None),
         )
         res = WalletTopupService.create_razorpay_topup_order(db=db, user=user, payload=topup_req)
         return MerchantTopupOrderResponse(

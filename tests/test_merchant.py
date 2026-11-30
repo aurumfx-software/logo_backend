@@ -718,3 +718,31 @@ def test_merchant_register_with_chosen_plan_pending_then_unlocks_on_approve(clie
     )
     assert renew_sub.status_code == 201, renew_sub.text
     assert renew_sub.json()["data"]["days_remaining"] >= 59
+
+
+def test_new_merchant_wallet_starts_at_zero(client: TestClient):
+    payload = {
+        "name": "Zero Wallet Merchant",
+        "email": "zero.wallet@example.com",
+        "password": "MerchantPassword123",
+        "business_name": "Zero Wallet Shop",
+        "categories": ["Retail"],
+        "location": "Kochi",
+        "services": ["Sales"],
+        "service_timing": "09:00 AM - 06:00 PM",
+        "merchant_photos": [],
+        "contact_number": "9876500250",
+        "address": "MG Road, Kochi",
+        **merchant_reg_payment_payload(client),
+    }
+    created = client.post("/api/v1/merchants/register", json=payload)
+    assert created.status_code == 201, created.text
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "zero.wallet@example.com", "password": "MerchantPassword123"},
+    )
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    wallet = client.get("/api/v1/wallet/me", headers=headers)
+    assert wallet.status_code == 200, wallet.text
+    assert float(wallet.json()["wallet"]["balance"]) == 0.0
