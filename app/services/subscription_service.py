@@ -804,6 +804,62 @@ class SubscriptionService:
         }
 
     @staticmethod
+    def _consolidate_single_active_feature_plan(
+        db: Session,
+        user_id: int,
+        audience: SubscriptionAudience,
+        merchant_profile_id: Optional[int],
+    ) -> None:
+        """One feature plan per customer or per merchant shop (registration plan excluded)."""
+        now = datetime.now(timezone.utc)
+        q = (
+            db.query(UserSubscription)
+            .options(joinedload(UserSubscription.package))
+            .join(SubscriptionPackage)
+            .filter(
+                UserSubscription.user_id == user_id,
+                UserSubscription.status == UserSubscriptionStatus.ACTIVE,
+                SubscriptionPackage.audience == audience,
+            )
+        )
+        if audience == SubscriptionAudience.MERCHANT:
+            if merchant_profile_id is None:
+                return
+            q = q.filter(UserSubscription.merchant_profile_id == merchant_profile_id)
+        else:
+            q = q.filter(UserSubscription.merchant_profile_id.is_(None))
+
+        active: List[UserSubscription] = []
+        for sub in q.all():
+            if sub.expires_at is not None and _as_utc(sub.expires_at) < now:
+                continue
+            if SubscriptionService._is_registration_package(sub.package):
+                continue
+            active.append(sub)
+        if len(active) <= 1:
+            return
+
+        def _plan_price(sub: UserSubscription) -> Decimal:
+            if sub.package:
+                return SubscriptionService._money(sub.package.price)
+            return Decimal("0.00")
+
+        keeper = max(
+            active,
+            key=lambda s: (
+                _plan_price(s),
+                _as_utc(s.expires_at) or now,
+                s.id,
+            ),
+        )
+        for sub in active:
+            if sub.id == keeper.id:
+                continue
+            sub.status = UserSubscriptionStatus.CANCELLED
+            sub.cancelled_at = now
+        db.commit()
+
+    @staticmethod
     def _cancel_subscriptions_for_upgrade(db: Session, subscription_ids: List[int]) -> None:
         if not subscription_ids:
             return
@@ -1216,6 +1272,36 @@ class SubscriptionService:
                 db, upgrade_quote.get("credited_subscription_ids") or []
             )
 
+        if not is_renew and not is_mandatory_reg and not is_upgrade and not admin_override:
+            existing_others = SubscriptionService._list_active_upgrade_sources(
+                db, user.id, pkg, merchant_profile_id
+            )
+            if existing_others:
+                top = max(
+                    existing_others,
+                    key=lambda s: Decimal(str((s.package.price if s.package else 0) or 0)),
+                )
+                top_price = SubscriptionService._money(top.package.price if top.package else 0)
+                new_price = SubscriptionService._money(pkg.price)
+                if new_price > top_price:
+                    is_upgrade = True
+                    upgrade_quote = SubscriptionService.compute_upgrade_quote(
+                        db, user.id, pkg, merchant_profile_id
+                    )
+                    SubscriptionService._cancel_subscriptions_for_upgrade(
+                        db, upgrade_quote.get("credited_subscription_ids") or []
+                    )
+                elif new_price == top_price:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="You are already on this plan tier. Use Renew to extend validity.",
+                    )
+                else:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="You already have a higher-tier plan active. Only one plan can be active at a time.",
+                    )
+
         paid = SubscriptionService._money(
             amount_paid
             if amount_paid is not None
@@ -1228,6 +1314,13 @@ class SubscriptionService:
             existing_sub = None
         if existing_sub is not None:
             if is_renew:
+                sibling_ids = [
+                    s.id
+                    for s in SubscriptionService._list_active_upgrade_sources(
+                        db, user.id, pkg, merchant_profile_id
+                    )
+                ]
+                SubscriptionService._cancel_subscriptions_for_upgrade(db, sibling_ids)
                 base_exp = _as_utc(existing_sub.expires_at) if existing_sub.expires_at else now
                 if not base_exp or base_exp < now:
                     base_exp = now
@@ -1247,6 +1340,16 @@ class SubscriptionService:
                     detail="You are already subscribed to this plan while it is active.",
                 )
             else:
+                if not is_mandatory_reg:
+                    SubscriptionService._cancel_subscriptions_for_upgrade(
+                        db,
+                        [
+                            s.id
+                            for s in SubscriptionService._list_active_upgrade_sources(
+                                db, user.id, pkg, merchant_profile_id
+                            )
+                        ],
+                    )
                 expires_at = now + timedelta(days=pkg.duration_days) if pkg.duration_days else None
                 sub = UserSubscription(
                     user_id=user.id,
@@ -1263,6 +1366,16 @@ class SubscriptionService:
                 db.commit()
                 db.refresh(sub)
         else:
+            if not is_mandatory_reg and not is_renew:
+                SubscriptionService._cancel_subscriptions_for_upgrade(
+                    db,
+                    [
+                        s.id
+                        for s in SubscriptionService._list_active_upgrade_sources(
+                            db, user.id, pkg, merchant_profile_id
+                        )
+                    ],
+                )
             expires_at = now + timedelta(days=pkg.duration_days) if pkg.duration_days else None
             sub = UserSubscription(
                 user_id=user.id,
@@ -1371,6 +1484,19 @@ class SubscriptionService:
     def get_active_summary(db: Session, user: User) -> Tuple[List[UserSubscription], List[UserSubscription], User]:
         SubscriptionService._expire_due_subscriptions(db, user.id)
         subs = SubscriptionService.list_user_subscriptions(db, user)
+        merchant_shop_ids = {
+            s.merchant_profile_id
+            for s in subs
+            if s.merchant_profile_id and s.status == UserSubscriptionStatus.ACTIVE
+        }
+        for shop_id in merchant_shop_ids:
+            SubscriptionService._consolidate_single_active_feature_plan(
+                db, user.id, SubscriptionAudience.MERCHANT, shop_id
+            )
+        SubscriptionService._consolidate_single_active_feature_plan(
+            db, user.id, SubscriptionAudience.USER, None
+        )
+        subs = SubscriptionService.list_user_subscriptions(db, user)
         now = datetime.now(timezone.utc)
         user_subs: List[UserSubscription] = []
         merchant_subs: List[UserSubscription] = []
@@ -1475,6 +1601,26 @@ class SubscriptionService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="You are already subscribed to this plan while it is active.",
                 )
+            other_plans = SubscriptionService._list_active_upgrade_sources(
+                db, user.id, pkg, merchant_profile_id
+            )
+            if other_plans:
+                top = max(
+                    other_plans,
+                    key=lambda s: Decimal(str((s.package.price if s.package else 0) or 0)),
+                )
+                top_price = SubscriptionService._money(top.package.price if top.package else 0)
+                new_price = SubscriptionService._money(pkg.price)
+                if new_price > top_price:
+                    is_upgrade = True
+                    upgrade_quote = SubscriptionService.compute_upgrade_quote(
+                        db, user.id, pkg, merchant_profile_id
+                    )
+                elif new_price < top_price:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="You already have a higher-tier plan active. Use Upgrade Plan when switching plans.",
+                    )
 
         list_price = SubscriptionService._money(pkg.price)
         amount = (

@@ -803,3 +803,64 @@ def test_subscription_upgrade_quote_applies_remaining_plan_credit(client: TestCl
     codes = {s["package_code"] for s in active["merchant_subscriptions"]}
     assert "MERCHANT_PREMIUM" in codes
     assert "MERCHANT_PROMO_BASIC" not in codes
+
+
+def test_only_one_merchant_feature_plan_stays_active(client: TestClient, db_session: Session):
+    from datetime import datetime, timedelta, timezone
+    from app.db.models.merchant import MerchantProfile
+    from app.db.models.subscription import SubscriptionPackage, UserSubscription, UserSubscriptionStatus
+    from app.services.subscription_service import SubscriptionService
+
+    merch_user = _create_user(db_session, "single.plan@example.com", UserRole.MERCHANT)
+    shop = MerchantProfile(
+        user_id=merch_user.id,
+        business_name="Single Plan Shop",
+        approval_status="APPROVED",
+        status="APPROVED",
+        is_active=True,
+    )
+    db_session.add(shop)
+    db_session.commit()
+    db_session.refresh(shop)
+    headers = _auth_headers(client, merch_user.email)
+    SubscriptionService.ensure_default_packages(db_session)
+    basic = db_session.query(SubscriptionPackage).filter_by(code="MERCHANT_PROMO_BASIC").first()
+    premium = db_session.query(SubscriptionPackage).filter_by(code="MERCHANT_PREMIUM").first()
+    now = datetime.now(timezone.utc)
+    db_session.add(
+        UserSubscription(
+            user_id=merch_user.id,
+            merchant_profile_id=shop.id,
+            package_id=basic.id,
+            status=UserSubscriptionStatus.ACTIVE,
+            amount_paid=Decimal("999.00"),
+            currency="INR",
+            started_at=now - timedelta(days=5),
+            expires_at=now + timedelta(days=25),
+        )
+    )
+    db_session.add(
+        UserSubscription(
+            user_id=merch_user.id,
+            merchant_profile_id=shop.id,
+            package_id=premium.id,
+            status=UserSubscriptionStatus.ACTIVE,
+            amount_paid=Decimal("1999.00"),
+            currency="INR",
+            started_at=now - timedelta(days=2),
+            expires_at=now + timedelta(days=28),
+        )
+    )
+    db_session.commit()
+
+    active = client.get(
+        f"/api/v1/subscriptions/me/active?merchant_profile_id={shop.id}",
+        headers=headers,
+    ).json()["data"]
+    feature_subs = [
+        s
+        for s in active["merchant_subscriptions"]
+        if str(s.get("package_code") or "").upper() != "MERCHANT_REGISTER_1000"
+    ]
+    assert len(feature_subs) == 1
+    assert feature_subs[0]["package_code"] == "MERCHANT_PREMIUM"
