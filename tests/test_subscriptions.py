@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -723,3 +725,81 @@ def test_merchant_photo_999_package_unlocks_store_photos(client: TestClient, db_
         },
     )
     assert ok_photo.status_code == 200, ok_photo.text
+
+
+def test_subscription_upgrade_quote_applies_remaining_plan_credit(client: TestClient, db_session: Session):
+    from datetime import datetime, timedelta, timezone
+    from app.db.models.merchant import MerchantProfile
+    from app.db.models.subscription import SubscriptionPackage, UserSubscription, UserSubscriptionStatus
+    from app.services.subscription_service import SubscriptionService
+
+    merch_user = _create_user(db_session, "upgrade.merch@example.com", UserRole.MERCHANT)
+    shop = MerchantProfile(
+        user_id=merch_user.id,
+        business_name="Upgrade Shop",
+        approval_status="APPROVED",
+        status="APPROVED",
+        is_active=True,
+    )
+    db_session.add(shop)
+    db_session.commit()
+    db_session.refresh(shop)
+    headers = _auth_headers(client, merch_user.email)
+
+    SubscriptionService.ensure_default_packages(db_session)
+    basic = (
+        db_session.query(SubscriptionPackage)
+        .filter(SubscriptionPackage.code == "MERCHANT_PROMO_BASIC")
+        .first()
+    )
+    premium = (
+        db_session.query(SubscriptionPackage)
+        .filter(SubscriptionPackage.code == "MERCHANT_PREMIUM")
+        .first()
+    )
+    assert basic and premium
+
+    now = datetime.now(timezone.utc)
+    sub = UserSubscription(
+        user_id=merch_user.id,
+        merchant_profile_id=shop.id,
+        package_id=basic.id,
+        status=UserSubscriptionStatus.ACTIVE,
+        amount_paid=Decimal("999.00"),
+        currency="INR",
+        payment_reference="TEST-BASIC",
+        started_at=now - timedelta(days=15),
+        expires_at=now + timedelta(days=15),
+    )
+    db_session.add(sub)
+    db_session.commit()
+
+    quote_res = client.get(
+        f"/api/v1/subscriptions/upgrade-quote?package_id={premium.id}&merchant_profile_id={shop.id}",
+        headers=headers,
+    )
+    assert quote_res.status_code == 200, quote_res.text
+    quote = quote_res.json()["data"]
+    assert Decimal(str(quote["list_price"])) == Decimal(str(premium.price))
+    assert Decimal(str(quote["upgrade_credit"])) > Decimal("400")
+    assert Decimal(str(quote["amount_due"])) < Decimal(str(premium.price))
+    assert Decimal(str(quote["discount_percent"])) > Decimal("0")
+
+    upgrade_sub = client.post(
+        "/api/v1/subscriptions/subscribe",
+        headers=headers,
+        json={
+            "package_id": premium.id,
+            "merchant_profile_id": shop.id,
+            "payment_reference": "UPGRADE-CREDIT-TEST",
+            "upgrade": True,
+        },
+    )
+    assert upgrade_sub.status_code == 201, upgrade_sub.text
+    active = client.get(
+        f"/api/v1/subscriptions/me/active?merchant_profile_id={shop.id}",
+        headers=headers,
+    ).json()["data"]
+    codes = {s["package_code"] for s in active["merchant_subscriptions"]}
+    assert "MERCHANT_PREMIUM" in codes
+    assert "MERCHANT_PROMO_BASIC" not in codes

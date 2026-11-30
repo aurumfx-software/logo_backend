@@ -155,6 +155,10 @@ class SubscribeRequest(BaseModel):
         False,
         description="When True, extends an active subscription instead of rejecting duplicate purchase.",
     )
+    upgrade: bool = Field(
+        False,
+        description="When True, applies remaining value from current plan(s) as credit toward a higher-tier plan.",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -288,11 +292,29 @@ class ActiveSubscriptionSummary(BaseModel):
     merchant_grants: dict[str, bool] = Field(default_factory=dict)
 
 
+class SubscriptionUpgradeQuoteResponse(BaseModel):
+    package_id: int
+    package_name: str
+    list_price: Decimal
+    upgrade_credit: Decimal = Field(
+        description="Unused value from the current plan based on remaining days (pro-rated).",
+    )
+    amount_due: Decimal = Field(description="Amount to pay after credit is applied.")
+    discount_percent: Decimal = Field(
+        description="Credit as a percentage of the new plan list price.",
+    )
+    days_remaining: Optional[int] = None
+    current_plan_name: Optional[str] = None
+    current_plan_price: Optional[Decimal] = None
+    credited_subscription_ids: List[int] = Field(default_factory=list)
+
+
 class SubscriptionRazorpayOrderRequest(BaseModel):
     package_id: Optional[int] = None
     package_code: Optional[str] = None
     merchant_profile_id: Optional[int] = None
     renew: bool = False
+    upgrade: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -311,6 +333,9 @@ class SubscriptionRazorpayOrderResponse(BaseModel):
     package_code: str
     package_name: str
     merchant_profile_id: Optional[int] = None
+    list_price: Optional[Decimal] = None
+    upgrade_credit: Optional[Decimal] = None
+    discount_percent: Optional[Decimal] = None
 
 
 class SubscriptionRazorpayVerifyRequest(BaseModel):
@@ -318,6 +343,7 @@ class SubscriptionRazorpayVerifyRequest(BaseModel):
     package_code: Optional[str] = None
     merchant_profile_id: Optional[int] = None
     renew: bool = False
+    upgrade: bool = False
     razorpay_order_id: str = Field(..., min_length=4, max_length=64)
     razorpay_payment_id: str = Field(..., min_length=4, max_length=64)
     razorpay_signature: str = Field(..., min_length=8, max_length=128)

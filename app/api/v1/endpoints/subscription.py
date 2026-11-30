@@ -1,10 +1,11 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_current_user_optional, require_admin
 from app.db.database import get_db
+from app.db.models.merchant import MerchantProfile
 from app.db.models.subscription import SubscriptionAudience
 from app.db.models.user import User
 from app.schemas.response import StandardListResponse, StandardResponse, list_response, success_response
@@ -20,6 +21,7 @@ from app.schemas.subscription import (
     SubscriptionRazorpayOrderRequest,
     SubscriptionRazorpayOrderResponse,
     SubscriptionRazorpayVerifyRequest,
+    SubscriptionUpgradeQuoteResponse,
     UserSubscriptionResponse,
 )
 from app.services.subscription_service import SubscriptionService
@@ -151,6 +153,40 @@ def get_my_active_subscriptions(
         merchant_grants=merchant_grants,
     )
     return success_response(data=summary, message="Active subscription summary retrieved")
+
+
+@router.get(
+    "/upgrade-quote",
+    response_model=StandardResponse[SubscriptionUpgradeQuoteResponse],
+    summary="Quote upgrade price with pro-rated credit from the current plan",
+)
+def get_subscription_upgrade_quote(
+    package_id: int = Query(..., ge=1),
+    merchant_profile_id: Optional[int] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> StandardResponse[SubscriptionUpgradeQuoteResponse]:
+    pkg = SubscriptionService.get_package(db, package_id)
+    resolved_merchant_id = merchant_profile_id
+    if SubscriptionService._audience_value(pkg) == "MERCHANT":
+        from app.services.merchant_service import MerchantService
+
+        merchant = None
+        if resolved_merchant_id:
+            merchant = db.query(MerchantProfile).filter(MerchantProfile.id == resolved_merchant_id).first()
+        if merchant is None:
+            merchant = MerchantService.find_for_user(db, current_user)
+        if merchant is None:
+            raise HTTPException(status_code=404, detail="Merchant profile not found.")
+        merchant = SubscriptionService._assert_merchant_access(db, current_user, merchant.id)
+        resolved_merchant_id = merchant.id
+    quote = SubscriptionService.compute_upgrade_quote(
+        db, current_user.id, pkg, resolved_merchant_id
+    )
+    return success_response(
+        data=SubscriptionUpgradeQuoteResponse(**quote),
+        message="Upgrade quote calculated",
+    )
 
 
 @router.post(

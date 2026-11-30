@@ -681,6 +681,147 @@ class SubscriptionService:
         return None
 
     @staticmethod
+    def _is_registration_package(pkg: Optional[SubscriptionPackage]) -> bool:
+        if not pkg:
+            return False
+        return str(pkg.code or "").strip().upper() == "MERCHANT_REGISTER_1000"
+
+    @staticmethod
+    def _list_active_upgrade_sources(
+        db: Session,
+        user_id: int,
+        target_pkg: SubscriptionPackage,
+        merchant_profile_id: Optional[int],
+    ) -> List[UserSubscription]:
+        now = datetime.now(timezone.utc)
+        q = (
+            db.query(UserSubscription)
+            .options(joinedload(UserSubscription.package))
+            .join(SubscriptionPackage)
+            .filter(
+                UserSubscription.user_id == user_id,
+                UserSubscription.status == UserSubscriptionStatus.ACTIVE,
+                SubscriptionPackage.audience == target_pkg.audience,
+            )
+        )
+        if SubscriptionService._audience_value(target_pkg) == "MERCHANT":
+            if merchant_profile_id is None:
+                return []
+            q = q.filter(UserSubscription.merchant_profile_id == merchant_profile_id)
+        else:
+            q = q.filter(UserSubscription.merchant_profile_id.is_(None))
+
+        active: List[UserSubscription] = []
+        for sub in q.order_by(UserSubscription.id.desc()).all():
+            if sub.expires_at is not None and _as_utc(sub.expires_at) < now:
+                continue
+            if SubscriptionService._is_registration_package(sub.package):
+                continue
+            if sub.package_id == target_pkg.id:
+                continue
+            active.append(sub)
+        return active
+
+    @staticmethod
+    def _subscription_remaining_value(sub: UserSubscription) -> Decimal:
+        pkg = sub.package
+        if not pkg:
+            return Decimal("0.00")
+        days_rem = SubscriptionService._days_remaining(sub.expires_at)
+        duration = max(1, int(pkg.duration_days or 30))
+        if days_rem is None:
+            days_rem = duration
+        if days_rem <= 0:
+            return Decimal("0.00")
+        paid_base = SubscriptionService._money(sub.amount_paid or pkg.price or Decimal("0.00"))
+        if paid_base <= 0:
+            return Decimal("0.00")
+        ratio = Decimal(days_rem) / Decimal(duration)
+        return SubscriptionService._money(paid_base * ratio)
+
+    @staticmethod
+    def compute_upgrade_quote(
+        db: Session,
+        user_id: int,
+        target_pkg: SubscriptionPackage,
+        merchant_profile_id: Optional[int],
+    ) -> Dict[str, Any]:
+        list_price = SubscriptionService._money(target_pkg.price)
+        sources = SubscriptionService._list_active_upgrade_sources(
+            db, user_id, target_pkg, merchant_profile_id
+        )
+        if not sources:
+            return {
+                "package_id": target_pkg.id,
+                "package_name": target_pkg.name,
+                "list_price": list_price,
+                "upgrade_credit": Decimal("0.00"),
+                "amount_due": list_price,
+                "discount_percent": Decimal("0.00"),
+                "days_remaining": None,
+                "current_plan_name": None,
+                "current_plan_price": None,
+                "credited_subscription_ids": [],
+            }
+
+        primary = max(
+            sources,
+            key=lambda s: Decimal(str((s.package.price if s.package else 0) or 0)),
+        )
+        primary_price = SubscriptionService._money(primary.package.price if primary.package else 0)
+        if list_price <= primary_price:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Upgrade requires choosing a plan priced higher than your current active plan.",
+            )
+
+        credit = Decimal("0.00")
+        credited_ids: List[int] = []
+        for sub in sources:
+            part = SubscriptionService._subscription_remaining_value(sub)
+            if part > 0:
+                credit += part
+                credited_ids.append(sub.id)
+        credit = SubscriptionService._money(credit)
+        amount_due = SubscriptionService._money(max(Decimal("0.00"), list_price - credit))
+        discount_percent = (
+            SubscriptionService._money((credit / list_price) * Decimal("100"))
+            if list_price > 0
+            else Decimal("0.00")
+        )
+
+        return {
+            "package_id": target_pkg.id,
+            "package_name": target_pkg.name,
+            "list_price": list_price,
+            "upgrade_credit": credit,
+            "amount_due": amount_due,
+            "discount_percent": discount_percent,
+            "days_remaining": SubscriptionService._days_remaining(primary.expires_at),
+            "current_plan_name": primary.package.name if primary.package else None,
+            "current_plan_price": primary_price,
+            "credited_subscription_ids": credited_ids,
+        }
+
+    @staticmethod
+    def _cancel_subscriptions_for_upgrade(db: Session, subscription_ids: List[int]) -> None:
+        if not subscription_ids:
+            return
+        now = datetime.now(timezone.utc)
+        rows = (
+            db.query(UserSubscription)
+            .filter(
+                UserSubscription.id.in_(subscription_ids),
+                UserSubscription.status == UserSubscriptionStatus.ACTIVE,
+            )
+            .all()
+        )
+        for row in rows:
+            row.status = UserSubscriptionStatus.CANCELLED
+            row.cancelled_at = now
+        db.flush()
+
+    @staticmethod
     def _subscription_to_response(sub: UserSubscription) -> UserSubscriptionResponse:
         pkg = sub.package
         return UserSubscriptionResponse(
@@ -1056,11 +1197,35 @@ class SubscriptionService:
             merchant_profile_id = None
 
         now = datetime.now(timezone.utc)
-        paid = SubscriptionService._money(amount_paid if amount_paid is not None else pkg.price)
         is_renew = bool(getattr(payload, "renew", False))
+        is_upgrade = bool(getattr(payload, "upgrade", False)) and not is_renew
+
+        upgrade_quote: Optional[Dict[str, Any]] = None
+        if is_upgrade:
+            upgrade_quote = SubscriptionService.compute_upgrade_quote(
+                db, user.id, pkg, merchant_profile_id
+            )
+            expected_due = upgrade_quote["amount_due"]
+            if amount_paid is not None and not admin_override:
+                if SubscriptionService._money(amount_paid) != SubscriptionService._money(expected_due):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Upgrade payment amount does not match the quoted price after plan credit.",
+                    )
+            SubscriptionService._cancel_subscriptions_for_upgrade(
+                db, upgrade_quote.get("credited_subscription_ids") or []
+            )
+
+        paid = SubscriptionService._money(
+            amount_paid
+            if amount_paid is not None
+            else (upgrade_quote["amount_due"] if upgrade_quote else pkg.price)
+        )
         existing_sub = SubscriptionService._find_active_duplicate_sub(
             db, user.id, pkg, merchant_profile_id
         )
+        if existing_sub is not None and is_upgrade:
+            existing_sub = None
         if existing_sub is not None:
             if is_renew:
                 base_exp = _as_utc(existing_sub.expires_at) if existing_sub.expires_at else now
@@ -1295,7 +1460,13 @@ class SubscriptionService:
             merchant_profile_id = None
 
         is_renew = bool(getattr(payload, "renew", False))
-        if not is_renew and not is_mandatory_reg:
+        is_upgrade = bool(getattr(payload, "upgrade", False)) and not is_renew
+        upgrade_quote: Optional[Dict[str, Any]] = None
+        if is_upgrade:
+            upgrade_quote = SubscriptionService.compute_upgrade_quote(
+                db, user.id, pkg, merchant_profile_id
+            )
+        elif not is_renew and not is_mandatory_reg:
             existing_sub = SubscriptionService._find_active_duplicate_sub(
                 db, user.id, pkg, merchant_profile_id
             )
@@ -1305,11 +1476,16 @@ class SubscriptionService:
                     detail="You are already subscribed to this plan while it is active.",
                 )
 
-        amount = SubscriptionService._money(pkg.price)
+        list_price = SubscriptionService._money(pkg.price)
+        amount = (
+            SubscriptionService._money(upgrade_quote["amount_due"])
+            if upgrade_quote
+            else list_price
+        )
         if amount <= 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Free packages do not require Razorpay checkout. Use /subscriptions/subscribe directly.",
+                detail="This upgrade is fully covered by your remaining plan balance. Use /subscriptions/subscribe with upgrade=true.",
             )
 
         amount_paise = RazorpayService.inr_to_paise(amount)
@@ -1319,9 +1495,12 @@ class SubscriptionService:
             "package_id": str(pkg.id),
             "package_code": str(pkg.code),
             "purpose": "subscription_checkout",
+            "upgrade": "1" if is_upgrade else "0",
         }
         if merchant_profile_id:
             notes["merchant_profile_id"] = str(merchant_profile_id)
+        if upgrade_quote:
+            notes["upgrade_credit"] = str(upgrade_quote["upgrade_credit"])
 
         rp_order = RazorpayService.create_order(
             amount_paise=amount_paise,
@@ -1329,6 +1508,9 @@ class SubscriptionService:
             notes=notes,
         )
 
+        sub_reason = f"SUBSCRIPTION:{pkg.code}"
+        if is_upgrade:
+            sub_reason = f"{sub_reason}:UPGRADE"
         checkout_row = WalletTopupOrder(
             user_id=user.id,
             merchant_profile_id=merchant_profile_id,
@@ -1338,13 +1520,13 @@ class SubscriptionService:
             receipt=receipt,
             razorpay_order_id=str(rp_order["id"]),
             status=WalletTopupStatus.CREATED,
-            failure_reason=f"SUBSCRIPTION:{pkg.code}",
+            failure_reason=sub_reason,
         )
         db.add(checkout_row)
         db.commit()
         db.refresh(checkout_row)
 
-        return {
+        res: Dict[str, Any] = {
             "message": "Razorpay subscription order created",
             "razorpay_key_id": RazorpayService.get_public_key(),
             "razorpay_order_id": checkout_row.razorpay_order_id,
@@ -1356,6 +1538,11 @@ class SubscriptionService:
             "package_name": pkg.name,
             "merchant_profile_id": merchant_profile_id,
         }
+        if upgrade_quote:
+            res["list_price"] = upgrade_quote["list_price"]
+            res["upgrade_credit"] = upgrade_quote["upgrade_credit"]
+            res["discount_percent"] = upgrade_quote["discount_percent"]
+        return res
 
     @staticmethod
     def verify_razorpay_and_subscribe(
@@ -1387,6 +1574,14 @@ class SubscriptionService:
             order_row.paid_at = datetime.now(timezone.utc)
             db.commit()
 
+        paid_amount = (
+            SubscriptionService._money(order_row.amount)
+            if order_row and order_row.amount is not None
+            else None
+        )
+        is_upgrade = bool(getattr(payload, "upgrade", False)) or (
+            order_row is not None and ":UPGRADE" in str(order_row.failure_reason or "")
+        )
         sub_req = SubscribeRequest(
             package_id=getattr(payload, "package_id", None),
             package_code=getattr(payload, "package_code", None),
@@ -1394,8 +1589,14 @@ class SubscriptionService:
             or (order_row.merchant_profile_id if order_row else None),
             payment_reference=payment_id or order_id,
             renew=bool(getattr(payload, "renew", False)),
+            upgrade=is_upgrade and not bool(getattr(payload, "renew", False)),
         )
-        return SubscriptionService.subscribe(db=db, user=user, payload=sub_req)
+        return SubscriptionService.subscribe(
+            db=db,
+            user=user,
+            payload=sub_req,
+            amount_paid=paid_amount,
+        )
 
     @staticmethod
     def create_merchant_registration_order(
