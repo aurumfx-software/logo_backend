@@ -110,13 +110,17 @@ class SubscriptionService:
         {
             "code": "MERCHANT_PROMO_BASIC",
             "name": "Merchant Photos ₹999",
-            "description": "Add photos on the merchant profile.",
+            "description": "Upload up to 4 storefront photos on your merchant profile.",
             "audience": SubscriptionAudience.MERCHANT,
             "price": Decimal("999"),
             "billing_period": "MONTHLY",
             "duration_days": 30,
-            "features": ["Profile photos"],
-            "grants": {"can_add_photos": True},
+            "features": ["Store Profile Photos"],
+            "grants": {
+                "_granular": True,
+                "can_add_photos": True,
+                "merchant_profile_photos": True,
+            },
             "sort_order": 0,
         },
         {
@@ -193,6 +197,7 @@ class SubscriptionService:
         ],
         "MERCHANT_PROMO_BASIC": [
             {"can_create_promotions": True},
+            {"can_add_photos": True},
         ],
         "MERCHANT_PREMIUM": [
             {"can_create_promotions": True, "premium_listing": True},
@@ -235,6 +240,44 @@ class SubscriptionService:
         pkg.is_active = True
 
     @staticmethod
+    def _is_photo_999_package(pkg: SubscriptionPackage) -> bool:
+        code = str(pkg.code or "").strip().upper()
+        if code == "MERCHANT_PROMO_BASIC":
+            return True
+        price = Decimal(str(pkg.price or 0))
+        name = (pkg.name or "").lower()
+        if price == Decimal("999") and "photo" in name and pkg.audience == SubscriptionAudience.MERCHANT:
+            return True
+        return False
+
+    @staticmethod
+    def _ensure_photo_999_package_grants(db: Session) -> None:
+        """₹999 merchant photo plans must always unlock Store Profile Photos."""
+        rows = (
+            db.query(SubscriptionPackage)
+            .filter(SubscriptionPackage.audience == SubscriptionAudience.MERCHANT)
+            .all()
+        )
+        touched = False
+        for pkg in rows:
+            if not SubscriptionService._is_photo_999_package(pkg):
+                continue
+            grants = dict(pkg.grants or {})
+            resolved = SubscriptionService.package_merchant_grants(grants)
+            if resolved.get("merchant_profile_photos"):
+                continue
+            grants["can_add_photos"] = True
+            grants["merchant_profile_photos"] = True
+            grants["_granular"] = True
+            pkg.grants = grants
+            rebuilt = SubscriptionService.build_features_from_grants(grants, pkg.features)
+            if rebuilt:
+                pkg.features = rebuilt
+            touched = True
+        if touched:
+            db.commit()
+
+    @staticmethod
     def ensure_default_packages(db: Session) -> None:
         existing = {pkg.code: pkg for pkg in db.query(SubscriptionPackage).all()}
         changed = False
@@ -258,26 +301,26 @@ class SubscriptionService:
         # A database that already has packages keeps later admin checkbox edits.
         # Only missing catalog codes are inserted.
         missing = [row for row in SubscriptionService.DEFAULT_PACKAGES if row["code"] not in existing]
-        if not missing:
-            return
-        for row in missing:
-            db.add(
-                SubscriptionPackage(
-                    code=row["code"],
-                    name=row["name"],
-                    description=row["description"],
-                    audience=row["audience"],
-                    price=row["price"],
-                    currency="INR",
-                    billing_period=row["billing_period"],
-                    duration_days=row["duration_days"],
-                    features=row.get("features") or [],
-                    grants=row.get("grants") or {},
-                    is_active=True,
-                    sort_order=row.get("sort_order", 0),
+        if missing:
+            for row in missing:
+                db.add(
+                    SubscriptionPackage(
+                        code=row["code"],
+                        name=row["name"],
+                        description=row["description"],
+                        audience=row["audience"],
+                        price=row["price"],
+                        currency="INR",
+                        billing_period=row["billing_period"],
+                        duration_days=row["duration_days"],
+                        features=row.get("features") or [],
+                        grants=row.get("grants") or {},
+                        is_active=True,
+                        sort_order=row.get("sort_order", 0),
+                    )
                 )
-            )
-        db.commit()
+            db.commit()
+        SubscriptionService._ensure_photo_999_package_grants(db)
 
     @staticmethod
     def _money(value: Decimal) -> Decimal:
@@ -806,6 +849,8 @@ class SubscriptionService:
                 pkg_grants = SubscriptionService.package_merchant_grants(
                     sub.package.grants if sub.package else {}
                 )
+                if sub.package and SubscriptionService._is_photo_999_package(sub.package):
+                    pkg_grants["merchant_profile_photos"] = True
                 for key, allowed in pkg_grants.items():
                     if allowed:
                         combined[key] = True

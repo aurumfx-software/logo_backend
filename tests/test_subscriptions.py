@@ -663,3 +663,63 @@ def test_admin_subscribers_list_stop_and_merchant_moving_text_moderation(client:
     assert unstop_res.json()["data"]["status"] == "ACTIVE"
     public_after_unstop = client.get("/api/v1/merchants").json()
     assert any(m["id"] == shop.id for m in public_after_unstop)
+
+
+def test_merchant_photo_999_package_unlocks_store_photos(client: TestClient, db_session: Session):
+    from app.db.models.merchant import MerchantProfile
+    from app.db.models.subscription import SubscriptionPackage
+    from app.services.subscription_service import SubscriptionService
+
+    merch_user = _create_user(db_session, "photo999@example.com", UserRole.MERCHANT)
+    shop = MerchantProfile(
+        user_id=merch_user.id,
+        business_name="Photo 999 Shop",
+        approval_status="PENDING",
+        status="PENDING",
+        is_active=True,
+    )
+    db_session.add(shop)
+    db_session.commit()
+    db_session.refresh(shop)
+    merch_headers = _auth_headers(client, merch_user.email)
+
+    SubscriptionService.ensure_default_packages(db_session)
+    promo = (
+        db_session.query(SubscriptionPackage)
+        .filter(SubscriptionPackage.code == "MERCHANT_PROMO_BASIC")
+        .first()
+    )
+    assert promo is not None
+    promo.grants = {"can_create_promotions": True}
+    db_session.commit()
+
+    SubscriptionService.ensure_default_packages(db_session)
+    db_session.refresh(promo)
+    assert promo.grants.get("merchant_profile_photos") is True
+
+    sub_res = client.post(
+        "/api/v1/subscriptions/subscribe",
+        headers=merch_headers,
+        json={
+            "package_id": promo.id,
+            "merchant_profile_id": shop.id,
+            "payment_reference": "PHOTO-999",
+        },
+    )
+    assert sub_res.status_code == 201, sub_res.text
+
+    active = client.get(
+        f"/api/v1/subscriptions/me/active?merchant_profile_id={shop.id}",
+        headers=merch_headers,
+    ).json()["data"]
+    assert active["merchant_grants"]["merchant_profile_photos"] is True
+
+    ok_photo = client.put(
+        "/api/v1/merchants/me",
+        headers=merch_headers,
+        json={
+            "photo_1": "/static/merchants/photos/nine99.jpg",
+            "merchant_photos": ["/static/merchants/photos/nine99.jpg"],
+        },
+    )
+    assert ok_photo.status_code == 200, ok_photo.text
