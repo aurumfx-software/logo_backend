@@ -39,6 +39,12 @@ MERCHANT_AD_PERMISSION_KEYS: Tuple[str, ...] = (
     "ad_square_poster",
 )
 
+# Merchants awaiting admin approval may still set up profile media paid for on their plan.
+PENDING_MERCHANT_ALLOWED_GRANTS: Tuple[str, ...] = (
+    "merchant_profile_photos",
+    "merchant_profile_video",
+)
+
 
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
     if dt is None:
@@ -782,9 +788,6 @@ class SubscriptionService:
             if owner:
                 shop = SubscriptionService.merchant_for_account(db, owner)
 
-        if shop is not None and not SubscriptionService._is_merchant_approved(shop):
-            return combined
-
         if shop:
             active_subs = (
                 db.query(UserSubscription)
@@ -806,6 +809,12 @@ class SubscriptionService:
                 for key, allowed in pkg_grants.items():
                     if allowed:
                         combined[key] = True
+
+        if shop is not None and not SubscriptionService._is_merchant_approved(shop):
+            pending_allowed = set(PENDING_MERCHANT_ALLOWED_GRANTS)
+            for key in MERCHANT_PERMISSION_KEYS:
+                if key not in pending_allowed:
+                    combined[key] = False
 
         target_uid = user_id or (shop.user_id if shop else None)
         if include_user_seller and target_uid:

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.security import hash_password
 from app.db.models.merchant import MerchantProfile
 from app.db.models.user import User, UserRole
+from app.db.models.wallet import WalletTransaction, WalletTransactionType
 from app.services.wallet_service import WalletService
 from tests.conftest import grant_seller_plan
 
@@ -386,6 +387,18 @@ def test_admin_list_all_transactions(client: TestClient, db_session: Session):
     assert withdraw_res.status_code == 201
     assert withdraw_res.json()["status"] == "PENDING"
     assert not withdraw_res.json()["payout_id"]
+    group_id = withdraw_res.json()["transaction_group_id"]
+    assert Decimal(withdraw_res.json()["wallet_balance"]) == Decimal("135.00")
+    withdrawal_txn = (
+        db_session.query(WalletTransaction)
+        .filter(WalletTransaction.group_id == group_id)
+        .first()
+    )
+    assert withdrawal_txn is not None
+    assert withdrawal_txn.transaction_type == WalletTransactionType.WITHDRAWAL
+    assert withdrawal_txn.reference_id == group_id
+    user_wallet = WalletService.ensure_wallet_for_user(db_session, sender.id)
+    assert user_wallet.balance == Decimal("135.00")
 
     wallet_res = client.get("/api/v1/wallet/admin/transactions", headers=admin_headers)
     assert wallet_res.status_code == 200

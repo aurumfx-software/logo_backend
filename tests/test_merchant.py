@@ -665,9 +665,9 @@ def test_merchant_register_with_chosen_plan_pending_then_unlocks_on_approve(clie
     )
     assert onboard_res.status_code == 201, onboard_res.text
     created_merchant = onboard_res.json()["merchant"]
-    # Must stay PENDING until Admin approves, and features remain locked until approval
+    # Must stay PENDING until Admin approves; paid profile media is allowed while pending.
     assert created_merchant["approval_status"] == "PENDING"
-    assert created_merchant["merchant_grants"]["merchant_profile_photos"] is False
+    assert created_merchant["merchant_grants"]["merchant_profile_photos"] is True
     assert created_merchant["merchant_grants"]["ad_home_top"] is False
     assert created_merchant["subscription_plan_name"] == "Starter Hero & Photo Plan"
     assert created_merchant["subscription_amount_paid"] == 1499.0

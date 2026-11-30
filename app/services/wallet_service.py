@@ -222,6 +222,63 @@ class WalletService:
         return entry
 
     @staticmethod
+    def _withdrawal_ledger_txn(db: Session, transaction_group_id: str) -> Optional[WalletTransaction]:
+        return (
+            db.query(WalletTransaction)
+            .filter(
+                WalletTransaction.group_id == transaction_group_id,
+                WalletTransaction.transaction_type.in_(
+                    [WalletTransactionType.WITHDRAWAL, WalletTransactionType.WALLET_WITHDRAWAL]
+                ),
+            )
+            .first()
+        )
+
+    @staticmethod
+    def _company_ledger_exists(
+        db: Session,
+        transaction_id: int,
+        direction: WalletLedgerDirection,
+    ) -> bool:
+        company = WalletService.get_company_wallet(db)
+        return (
+            db.query(WalletLedgerEntry.id)
+            .filter(
+                WalletLedgerEntry.transaction_id == transaction_id,
+                WalletLedgerEntry.wallet_id == company.id,
+                WalletLedgerEntry.direction == direction,
+            )
+            .first()
+            is not None
+        )
+
+    @staticmethod
+    def _mirror_company_wallet_line(
+        db: Session,
+        txn: WalletTransaction,
+        user_wallet: Wallet,
+        amount: Decimal,
+        direction: WalletLedgerDirection,
+        note: str,
+    ) -> bool:
+        company_wallet = WalletService.get_company_wallet(db)
+        locked_company = WalletService._lock_wallet(db, company_wallet.id)
+        amount = WalletService._money(amount)
+        if direction == WalletLedgerDirection.DEBIT:
+            if WalletService._money(locked_company.balance) < amount:
+                return False
+        WalletService._apply_ledger_line(
+            db,
+            txn,
+            locked_company,
+            direction,
+            amount,
+            counterparty_wallet_id=user_wallet.id,
+            note=note,
+        )
+        return True
+
+    @staticmethod
     def _profiles_by_user_ids(db: Session, user_ids) -> dict:
         ids = {uid for uid in user_ids if uid}
         if not ids:
@@ -683,7 +740,13 @@ class WalletService:
         rows = query.options(selectinload(WalletTransaction.initiated_by)).all()
         items = WalletService._platform_party_items(db, rows, "SENT")
         for item in items:
-            item.transaction_type = "ADMIN_SEND_FUNDS"
+            if item.transaction_type not in (
+                WalletTransactionType.WITHDRAWAL.value,
+                WalletTransactionType.WALLET_WITHDRAWAL.value,
+                "WITHDRAWAL",
+                "WALLET_WITHDRAWAL",
+            ):
+                item.transaction_type = "ADMIN_SEND_FUNDS"
         return items
 
     @staticmethod
@@ -2595,15 +2658,23 @@ class WalletService:
                 detail=f"Insufficient wallet balance. Available: ₹{locked.balance:.2f}, Requested: ₹{amount:.2f}",
             )
 
+        WalletService.ensure_source_pool_column(db)
+        company_wallet = WalletService.get_company_wallet(db)
+
         group_id = str(uuid.uuid4())
+        payout_mode = (payload.payout_mode or payload.mode or "IMPS").strip().upper()
+        masked_tail = payload.account_number[-4:]
         txn = WalletTransaction(
             group_id=group_id,
             transaction_type=WalletTransactionType.WITHDRAWAL,
             amount=amount,
             currency=settings.WALLET_CURRENCY,
-            description=f"Withdrawal to bank account {payload.account_number[-4:]} ({payload.ifsc}) via {payload.payout_mode or 'IMPS'}",
+            description=(
+                f"Withdrawal request to bank account {masked_tail} ({payload.ifsc.strip().upper()}) "
+                f"via {payout_mode}"
+            ),
             initiated_by_user_id=user.id,
-            reference_id=payload.account_number[-4:],
+            reference_id=group_id,
         )
         db.add(txn)
         db.flush()
@@ -2614,10 +2685,18 @@ class WalletService:
             locked,
             WalletLedgerDirection.DEBIT,
             amount,
-            note=f"Bank withdrawal to {payload.account_holder_name} A/C ending {payload.account_number[-4:]}",
+            counterparty_wallet_id=company_wallet.id,
+            note=f"Bank withdrawal to {payload.account_holder_name} A/C ending {masked_tail}",
+        )
+        WalletService._mirror_company_wallet_line(
+            db,
+            txn,
+            locked,
+            amount,
+            WalletLedgerDirection.DEBIT,
+            f"Platform funds reserved for withdrawal to {masked_tail}",
         )
 
-        payout_mode = (payload.payout_mode or payload.mode or "IMPS").strip().upper()
         clean_account = payload.account_number.strip()
         masked_acc = WalletService._mask_account(clean_account)
 
@@ -2828,27 +2907,28 @@ class WalletService:
         owner = db.query(User).filter(User.id == withdrawal.user_id).first()
         payout = None
 
-        # Attempt real payout via RazorpayX if configured
-        if RazorpayXService.is_configured():
-            try:
-                payout = RazorpayXService.create_payout(
-                    amount=WalletService._money(withdrawal.amount),
-                    account_holder_name=withdrawal.account_holder_name.strip(),
-                    account_number=clean_acc,
-                    ifsc=withdrawal.ifsc.strip().upper(),
-                    mode=(withdrawal.payout_mode or "IMPS").strip().upper(),
-                    reference_id=withdrawal.transaction_group_id,
-                    user_name=owner.name if owner else withdrawal.account_holder_name,
-                    user_email=owner.email if owner else None,
-                    user_phone=owner.phone if owner else None,
-                    user_id=withdrawal.user_id,
-                )
-            except Exception as e:
-                import logging
-                logging.getLogger(__name__).warning(
-                    "RazorpayX payout API error: %s. Approving withdrawal with simulated reference.", e
-                )
-                payout = None
+        try:
+            payout = RazorpayXService.create_payout(
+                amount=WalletService._money(withdrawal.amount),
+                account_holder_name=withdrawal.account_holder_name.strip(),
+                account_number=clean_acc,
+                ifsc=withdrawal.ifsc.strip().upper(),
+                mode=(withdrawal.payout_mode or "IMPS").strip().upper(),
+                reference_id=withdrawal.transaction_group_id,
+                user_name=owner.name if owner else withdrawal.account_holder_name,
+                user_email=owner.email if owner else None,
+                user_phone=owner.phone if owner else None,
+                user_id=withdrawal.user_id,
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "RazorpayX payout API error: %s. Approving withdrawal with simulated reference.", e
+            )
+            payout = None
 
         if payout and payout.get("id"):
             razorpay_status = str(payout.get("status") or "processed")
@@ -2862,6 +2942,17 @@ class WalletService:
         withdrawal.status = WithdrawalStatus.COMPLETED
         admin_name = getattr(admin_user, "name", None) or "Admin"
         withdrawal.admin_note = f"Approved and sent by {admin_name}"
+
+        ledger_txn = WalletService._withdrawal_ledger_txn(db, withdrawal.transaction_group_id)
+        if ledger_txn:
+            WalletService.ensure_source_pool_column(db)
+            ledger_txn.source_pool = "RECEIVED_FUND"
+            ledger_txn.reference_id = withdrawal.payout_id or ledger_txn.reference_id
+            ledger_txn.description = (
+                f"Withdrawal sent to bank account {WalletService._mask_account(withdrawal.account_number)} "
+                f"({withdrawal.ifsc}) via RazorpayX payout {withdrawal.payout_id}"
+            )
+
         db.commit()
         db.refresh(withdrawal)
 
@@ -2923,26 +3014,42 @@ class WalletService:
 
     @staticmethod
     def _refund_failed_withdrawal(db: Session, withdrawal: WalletWithdrawal) -> None:
+        original = WalletService._withdrawal_ledger_txn(db, withdrawal.transaction_group_id)
+        if original and original.source_pool:
+            original.source_pool = None
+
         wallet = WalletService._lock_wallet(db, withdrawal.wallet_id)
+        payout_ref = withdrawal.payout_id or withdrawal.transaction_group_id
         txn = WalletTransaction(
             group_id=str(uuid.uuid4()),
             transaction_type=WalletTransactionType.ADMIN_CREDIT,
             amount=withdrawal.amount,
             currency=withdrawal.currency or settings.WALLET_CURRENCY,
-            description=f"Withdrawal refund. RazorpayX payout {withdrawal.payout_id} failed.",
+            description=f"Withdrawal refund for request {withdrawal.transaction_group_id} (payout {payout_ref}).",
             initiated_by_user_id=withdrawal.user_id,
-            reference_id=withdrawal.payout_id,
+            reference_id=withdrawal.transaction_group_id,
         )
         db.add(txn)
         db.flush()
+        company_wallet = WalletService.get_company_wallet(db)
         WalletService._apply_ledger_line(
             db,
             txn,
             wallet,
             WalletLedgerDirection.CREDIT,
             WalletService._money(withdrawal.amount),
-            note="Bank withdrawal returned because RazorpayX payout failed",
+            counterparty_wallet_id=company_wallet.id,
+            note="Bank withdrawal returned to wallet",
         )
+        if original and WalletService._company_ledger_exists(db, original.id, WalletLedgerDirection.DEBIT):
+            WalletService._mirror_company_wallet_line(
+                db,
+                txn,
+                wallet,
+                WalletService._money(withdrawal.amount),
+                WalletLedgerDirection.CREDIT,
+                "Platform funds returned after withdrawal failure",
+            )
 
 
 
