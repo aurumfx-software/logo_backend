@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, Tuple
 
 from fastapi import HTTPException, status
@@ -12,6 +12,14 @@ from app.schemas.wallet_payment import RazorpayTransactionItem
 
 
 class RazorpayTransactionService:
+    @staticmethod
+    def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
     @staticmethod
     def _payment_type_expression():
         return case(
@@ -42,6 +50,8 @@ class RazorpayTransactionService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="payment_type must be SUBSCRIPTION or WALLET_TOPUP.",
             )
+        created_from = RazorpayTransactionService._as_utc(created_from)
+        created_to = RazorpayTransactionService._as_utc(created_to)
         if created_from and created_to and created_from > created_to:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
