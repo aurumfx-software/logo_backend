@@ -89,6 +89,8 @@ class AdminUserCreateRequest(BaseModel):
 class AdminUserListItem(BaseModel):
     id: int
     user_code: Optional[str] = Field(None, description="Formatted user code, e.g. ADM_1, FLS_1, SAD_1", json_schema_extra={"example": "ADM_1"})
+    login_id: Optional[str] = Field(None, description="Unique login ID, e.g. PLA3637, ASH47125")
+    cash_in_hand: bool = False
     name: str
     email: str
     phone: Optional[str] = None
@@ -124,6 +126,8 @@ class AdminUserListResponse(BaseModel):
 class AdminUserDetailResponse(BaseModel):
     id: int
     user_code: Optional[str] = Field(None, description="Formatted user code, e.g. ADM_1, FLS_1, SAD_1", json_schema_extra={"example": "ADM_1"})
+    login_id: Optional[str] = Field(None, description="Unique login ID, e.g. PLA3637, ASH47125")
+    cash_in_hand: bool = False
     name: str
     email: str
     phone: Optional[str] = None

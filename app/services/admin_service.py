@@ -269,6 +269,8 @@ class AdminService:
                 AdminUserListItem(
                     id=u.id,
                     user_code=u.user_code,
+                    login_id=getattr(u, "login_id", None),
+                    cash_in_hand=bool(getattr(u, "cash_in_hand", False)),
                     name=u.name,
                     email=u.email,
                     phone=u.phone,
@@ -325,6 +327,8 @@ class AdminService:
         return AdminUserDetailResponse(
             id=user.id,
             user_code=user.user_code,
+            login_id=getattr(user, "login_id", None),
+            cash_in_hand=bool(getattr(user, "cash_in_hand", False)),
             name=user.name,
             email=user.email,
             phone=user.phone,

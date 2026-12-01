@@ -449,6 +449,8 @@ class AdminWithdrawalItemResponse(BaseModel):
     id: int
     transaction_group_id: str
     user_id: int
+    user_login_id: Optional[str] = None
+    user_code: Optional[str] = None
     user_name: Optional[str] = None
     user_phone: Optional[str] = None
     phone: Optional[str] = None

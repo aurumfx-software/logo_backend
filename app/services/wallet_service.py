@@ -2843,6 +2843,8 @@ class WalletService:
                     id=withdrawal.id,
                     transaction_group_id=withdrawal.transaction_group_id,
                     user_id=withdrawal.user_id,
+                    user_login_id=getattr(owner, "login_id", None) if owner else None,
+                    user_code=getattr(owner, "user_code", None) if owner else None,
                     user_name=owner.name if owner else None,
                     user_phone=owner.phone if owner else None,
                     phone=owner.phone if owner else None,
