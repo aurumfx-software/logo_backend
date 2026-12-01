@@ -2378,7 +2378,8 @@ class WalletService:
                 company_fee_percent = float(comp_pct)
                 merchant_login_id = getattr(merchant_row, 'login_id', None) or getattr(merchant_row, 'user_code', None) or (merchant_row.user.login_id if getattr(merchant_row, 'user', None) else None)
                 merchant_owner_name = getattr(merchant_row, 'owner_name', None) or (merchant_row.user.name if getattr(merchant_row, 'user', None) else None)
-                merchant_category = merchant_row.category.name if getattr(merchant_row, 'category', None) else None
+                raw_cat = getattr(merchant_row, "category", None)
+                merchant_category = raw_cat.name if hasattr(raw_cat, "name") else (str(raw_cat) if raw_cat else None)
 
             customer_row = (users_by_id.get(qr.redeemed_by_user_id) if qr else None) or (users_by_id.get(ref_id) if ref_id else None)
             customer_user_code = getattr(customer_row, 'login_id', None) or getattr(customer_row, 'user_code', None) or (f"USR_{customer_row.id}" if customer_row else None)
