@@ -11,22 +11,14 @@ down_revision = "030_subscription_access_plans"
 branch_labels = None
 depends_on = None
 
-from alembic import op
-import sqlalchemy as sa
-
-# import the consolidation function
-from app.services.subscription_service import consolidate_all_duplicate_active_plans
-
-
 def upgrade() -> None:
-    """Run consolidation of duplicate active plans.
+    """Keep the migration database-only and safe to run during deployment.
 
-    This migration will scan existing UserSubscription records and ensure that
-    each user/merchant has at most one active feature plan, canceling any lower-
-    priced duplicates and applying entitlements accordingly.
+    The original data cleanup depended on an application service and could
+    cancel existing subscriptions across the database. Defer that cleanup to
+    a separately reviewed operation instead of performing it during upgrade.
     """
-    # Use the application session to perform the operation.
-    consolidate_all_duplicate_active_plans()
+    pass
 
 
 def downgrade() -> None:
