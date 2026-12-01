@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -6,6 +7,7 @@ from app.api.deps import require_admin, require_any_authenticated, require_super
 from app.db.database import get_db
 from app.db.models.user import User, UserRole
 from app.db.models.merchant import MerchantProfile
+from app.db.models.wallet import WalletTopupStatus
 from app.services.auth_service import AuthService
 from app.schemas.admin import (
     AdminDashboardStats,
@@ -31,13 +33,61 @@ from app.schemas.response import (
     success_response,
 )
 from app.schemas.wallet import AdminWalletTransactionResponse
+from app.schemas.wallet_payment import RazorpayTransactionItem
 from app.services.activity_log_service import ActivityLogService
 from app.services.admin_service import AdminService
 from app.services.auth_service import AuthService
 from app.services.merchant_service import MerchantService
+from app.services.razorpay_transaction_service import RazorpayTransactionService
 from app.services.wallet_service import WalletService
 
 router = APIRouter(prefix="/admin", tags=["Admin Operations"])
+
+
+@router.get(
+    "/razorpay/transactions",
+    response_model=StandardListResponse[RazorpayTransactionItem],
+    summary="List Razorpay payments",
+    description=(
+        "Paginated list of Razorpay wallet top-ups and subscription checkouts recorded "
+        "by the platform. Admin access required."
+    ),
+)
+def list_razorpay_transactions(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    payment_type: Optional[str] = Query(
+        None,
+        description="Filter by SUBSCRIPTION or WALLET_TOPUP.",
+    ),
+    transaction_status: Optional[WalletTopupStatus] = Query(None, alias="status"),
+    search: Optional[str] = Query(
+        None,
+        max_length=255,
+        description="Search user, merchant, receipt, Razorpay order ID, or payment ID.",
+    ),
+    created_from: Optional[datetime] = Query(None),
+    created_to: Optional[datetime] = Query(None),
+    current_admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    items, total = RazorpayTransactionService.list_transactions(
+        db=db,
+        page=page,
+        page_size=page_size,
+        payment_type=payment_type,
+        transaction_status=transaction_status,
+        search=search,
+        created_from=created_from,
+        created_to=created_to,
+    )
+    return list_response(
+        data=items,
+        total_items=total,
+        page=page,
+        page_size=page_size,
+        message="Razorpay transactions retrieved successfully",
+    )
 
 
 @router.get(

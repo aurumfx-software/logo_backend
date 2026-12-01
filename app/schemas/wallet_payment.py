@@ -96,3 +96,25 @@ class WalletTopupListResponse(BaseModel):
     success: bool = True
     message: str = "Top-up orders retrieved"
     data: List[WalletTopupListItem] = []
+
+
+class RazorpayTransactionItem(BaseModel):
+    id: int
+    payment_type: str
+    status: WalletTopupStatus
+    amount: Decimal
+    currency: str
+    receipt: str
+    razorpay_order_id: str
+    razorpay_payment_id: Optional[str] = None
+    user_id: int
+    user_name: str
+    user_email: str
+    user_phone: Optional[str] = None
+    merchant_profile_id: Optional[int] = None
+    merchant_business_name: Optional[str] = None
+    failure_reason: Optional[str] = None
+    created_at: datetime
+    paid_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
