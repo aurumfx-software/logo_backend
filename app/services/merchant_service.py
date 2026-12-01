@@ -676,6 +676,7 @@ class MerchantService:
             status=data.status or "PENDING",
             landmark=landmark,
             service_timing=data.service_timing or "General Store Hours",
+            accepts_cash_in_hand=bool(getattr(data, "accepts_cash_in_hand", False)),
             is_verified=False,
             is_active=True,
             approval_status="PENDING",

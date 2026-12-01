@@ -192,14 +192,18 @@ def register_merchant(
 ) -> MerchantRegisterResponse:
     from app.services.subscription_service import SubscriptionService
 
-    order_id, payment_id = SubscriptionService.assert_merchant_registration_payment(
-        merchant_data.razorpay_order_id,
-        merchant_data.razorpay_payment_id,
-        merchant_data.razorpay_signature,
-        db=db,
-        package_id=merchant_data.package_id,
-        package_code=merchant_data.package_code,
-    )
+    if merchant_data.accepts_cash_in_hand and not merchant_data.razorpay_payment_id:
+        order_id = f"CASH_IN_HAND_{merchant_data.package_id or merchant_data.package_code or 'REG'}"
+        payment_id = order_id
+    else:
+        order_id, payment_id = SubscriptionService.assert_merchant_registration_payment(
+            merchant_data.razorpay_order_id,
+            merchant_data.razorpay_payment_id,
+            merchant_data.razorpay_signature,
+            db=db,
+            package_id=merchant_data.package_id,
+            package_code=merchant_data.package_code,
+        )
     user, merchant = MerchantService.register_merchant(db=db, data=merchant_data)
     SubscriptionService.record_merchant_registration_subscription(
         db=db,
@@ -264,15 +268,18 @@ def onboard_merchant(
     is_privileged = role_val in ("ADMIN", "SUPER_ADMIN", "FIELD_STAFF", "MANAGER")
     payment_ref = None
     if not is_privileged:
-        order_id, payment_id = SubscriptionService.assert_merchant_registration_payment(
-            data.razorpay_order_id,
-            data.razorpay_payment_id,
-            data.razorpay_signature,
-            db=db,
-            package_id=data.package_id,
-            package_code=data.package_code,
-        )
-        payment_ref = payment_id or order_id
+        if getattr(data, "accepts_cash_in_hand", False) and not data.razorpay_payment_id:
+            payment_ref = f"CASH_IN_HAND_{data.package_id or data.package_code or 'REG'}"
+        else:
+            order_id, payment_id = SubscriptionService.assert_merchant_registration_payment(
+                data.razorpay_order_id,
+                data.razorpay_payment_id,
+                data.razorpay_signature,
+                db=db,
+                package_id=data.package_id,
+                package_code=data.package_code,
+            )
+            payment_ref = payment_id or order_id
 
     user, merchant = MerchantService.onboard_merchant(
         db=db, data=data, onboarded_by=current_user

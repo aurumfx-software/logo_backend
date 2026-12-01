@@ -251,6 +251,10 @@ class MerchantOnboardingRequest(BaseModel):
     razorpay_signature: Optional[str] = None
     package_id: Optional[int] = None
     package_code: Optional[str] = None
+    accepts_cash_in_hand: bool = Field(
+        False,
+        description="Whether the merchant registers with cash in hand / accepts cash in hand.",
+    )
 
     # Social & Web links
     website: Optional[str] = Field(None, max_length=255, json_schema_extra={"example": "https://example.com"})
