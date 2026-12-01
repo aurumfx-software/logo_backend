@@ -234,6 +234,10 @@ class CustomerRegisterRequest(BaseModel):
         description="Optional; if omitted a unique placeholder email is generated for login.",
         json_schema_extra={"example": "anjali@gmail.com"},
     )
+    cash_in_hand: bool = Field(
+        False,
+        description="Whether the customer wants cash in hand as a payment option.",
+    )
 
     @field_validator("email")
     @classmethod
@@ -271,6 +275,7 @@ class SafeUserResponse(BaseModel):
     city: Optional[str] = None
     module_access: Optional[List[str]] = Field(default_factory=list)
     send_email: bool = False
+    cash_in_hand: bool = False
     status: Optional[str] = "ACTIVE"
     last_active: Optional[datetime] = None
     created_by: Optional[str] = None

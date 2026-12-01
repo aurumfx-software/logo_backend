@@ -84,6 +84,7 @@ class MerchantProfile(Base):
     has_active_subscription = Column(Boolean, default=False, nullable=False)
     cashback_percent = Column(Numeric(5, 2), nullable=False, default=3, server_default="3")
     company_fee_percent = Column(Numeric(5, 2), nullable=False, default=2, server_default="2")
+    accepts_cash_in_hand = Column(Boolean, default=False, nullable=False, server_default="false")
 
     approved_by_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     approved_at = Column(DateTime(timezone=True), nullable=True)

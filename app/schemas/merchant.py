@@ -41,6 +41,10 @@ class MerchantRegisterRequest(BaseModel):
     razorpay_signature: Optional[str] = None
     package_id: Optional[int] = None
     package_code: Optional[str] = None
+    accepts_cash_in_hand: bool = Field(
+        False,
+        description="Whether the merchant accepts cash in hand as a payment option.",
+    )
 
     @field_validator("email")
     @classmethod
@@ -173,6 +177,7 @@ class MerchantProfileResponse(BaseModel):
     active_subscriptions: List[MerchantSubscriptionSummary] = Field(default_factory=list)
     subscription_plan_name: Optional[str] = None
     subscription_amount_paid: Optional[float] = None
+    accepts_cash_in_hand: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 

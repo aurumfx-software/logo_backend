@@ -280,6 +280,7 @@ class AuthService:
             regions=[],
             module_access=[],
             send_email=False,
+            cash_in_hand=data.cash_in_hand,
             status="ACTIVE",
             is_active=True,
             is_verified=False,

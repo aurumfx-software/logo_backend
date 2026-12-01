@@ -506,6 +506,7 @@ class MerchantService:
             email=clean_email,
             address=data.address.strip(),
             password_hash=hashed_pwd,
+            accepts_cash_in_hand=data.accepts_cash_in_hand,
             is_verified=False,
             approval_status="PENDING",
             is_active=True,

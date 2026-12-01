@@ -22,6 +22,7 @@ class CustomerProfileResponse(BaseModel):
     name: str
     email: str
     phone: Optional[str] = None
+    cash_in_hand: bool = False
     role: str
     district: Optional[str] = None
     city: Optional[str] = None

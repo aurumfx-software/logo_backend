@@ -84,6 +84,7 @@ class User(Base):
     longitude = Column(Numeric(11, 8), nullable=True)
     module_access = Column(JSON, default=list, nullable=True)
     send_email = Column(Boolean, default=False, nullable=False)
+    cash_in_hand = Column(Boolean, default=False, nullable=False, server_default="false")
     status = Column(String(50), default="ACTIVE", nullable=False)
     last_active = Column(DateTime(timezone=True), nullable=True)
     logged_out_at = Column(DateTime(timezone=True), nullable=True)
