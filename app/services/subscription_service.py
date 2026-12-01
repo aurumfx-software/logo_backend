@@ -293,7 +293,7 @@ class SubscriptionService:
             ) or (
                 row["code"] == "USER_FREE" and (current.name or "") == "User Free"
             )
-            if still_legacy:
+            if still_legacy and current.is_active:
                 SubscriptionService._apply_catalog_row(current, row)
                 changed = True
         if changed:
@@ -510,6 +510,17 @@ class SubscriptionService:
         SubscriptionService._sync_subscribers_for_package(db, pkg)
         SubscriptionService._refresh_package_holders(db, pkg.id)
         return pkg
+
+    @staticmethod
+    def delete_package(db: Session, package_id: int) -> None:
+        pkg = SubscriptionService.get_package(db, package_id)
+        if str(pkg.code or "").strip().upper() == "MERCHANT_REGISTER_1000":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The mandatory merchant registration package cannot be deleted.",
+            )
+        pkg.is_active = False
+        db.commit()
 
     @staticmethod
     def duplicate_package(db: Session, package_id: int) -> SubscriptionPackage:

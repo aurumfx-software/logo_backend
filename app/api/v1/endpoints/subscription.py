@@ -8,6 +8,7 @@ from app.db.database import get_db
 from app.db.models.merchant import MerchantProfile
 from app.db.models.subscription import SubscriptionAudience
 from app.db.models.user import User
+from app.schemas.auth import GenericMessageResponse
 from app.schemas.response import StandardListResponse, StandardResponse, list_response, success_response
 from app.schemas.subscription import (
     ActiveSubscriptionSummary,
@@ -312,6 +313,24 @@ def admin_update_package(
         data=SubscriptionPackageResponse.model_validate(pkg),
         message="Subscription package updated",
     )
+
+
+@router.delete(
+    "/admin/packages/{package_id}",
+    response_model=GenericMessageResponse,
+    summary="Admin: delete subscription package",
+    description=(
+        "Deactivates the package so it no longer appears in the active catalog. "
+        "Existing subscriptions remain attached to the package."
+    ),
+)
+def admin_delete_package(
+    package_id: int,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> GenericMessageResponse:
+    SubscriptionService.delete_package(db=db, package_id=package_id)
+    return GenericMessageResponse(message="Subscription package deleted")
 
 
 @router.post(
