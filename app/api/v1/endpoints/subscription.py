@@ -448,3 +448,51 @@ def admin_unstop_subscription(
         "message": f"Subscription #{subscription_id} reactivated successfully",
         "data": AdminSubscriberItemResponse.model_validate(item).model_dump(mode="json"),
     }
+
+
+@router.post(
+    "/admin/{subscription_id}/approve",
+    summary="Admin: approve a pending subscription request",
+)
+@router.post(
+    "/admin/subscriptions/{subscription_id}/approve",
+    summary="Admin: approve a pending subscription request (alias)",
+)
+def admin_approve_subscription(
+    subscription_id: int,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    item = SubscriptionService.admin_approve_subscription(
+        db=db,
+        subscription_id=subscription_id,
+    )
+    return {
+        "success": True,
+        "message": f"Subscription #{subscription_id} approved and activated",
+        "data": AdminSubscriberItemResponse.model_validate(item).model_dump(mode="json"),
+    }
+
+
+@router.post(
+    "/admin/{subscription_id}/reject",
+    summary="Admin: reject a pending subscription request",
+)
+@router.post(
+    "/admin/subscriptions/{subscription_id}/reject",
+    summary="Admin: reject a pending subscription request (alias)",
+)
+def admin_reject_subscription(
+    subscription_id: int,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    item = SubscriptionService.admin_reject_subscription(
+        db=db,
+        subscription_id=subscription_id,
+    )
+    return {
+        "success": True,
+        "message": f"Subscription #{subscription_id} rejected",
+        "data": AdminSubscriberItemResponse.model_validate(item).model_dump(mode="json"),
+    }

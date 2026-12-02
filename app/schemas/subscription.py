@@ -163,6 +163,10 @@ class SubscribeRequest(BaseModel):
         False,
         description="When True, indicates payment will be made cash-in-hand and skips Razorpay verification.",
     )
+    request_approval: bool = Field(
+        False,
+        description="When True, creates the subscription in PENDING status awaiting Admin approval.",
+    )
 
     @model_validator(mode="before")
     @classmethod

@@ -1349,6 +1349,45 @@ class SubscriptionService:
             if amount_paid is not None
             else (upgrade_quote["amount_due"] if upgrade_quote else pkg.price)
         )
+        if getattr(payload, "request_approval", False) and not admin_override:
+            pending_existing = (
+                db.query(UserSubscription)
+                .filter(
+                    UserSubscription.user_id == user.id,
+                    UserSubscription.package_id == pkg.id,
+                    UserSubscription.status == UserSubscriptionStatus.PENDING,
+                )
+            )
+            if merchant_profile_id:
+                pending_existing = pending_existing.filter(
+                    UserSubscription.merchant_profile_id == merchant_profile_id
+                )
+            if pending_existing.first() is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A subscription request for this package is already pending admin approval.",
+                )
+            sub = UserSubscription(
+                user_id=user.id,
+                merchant_profile_id=merchant_profile_id,
+                package_id=pkg.id,
+                status=UserSubscriptionStatus.PENDING,
+                amount_paid=paid,
+                currency=pkg.currency,
+                payment_reference=payload.payment_reference,
+                started_at=None,
+                expires_at=None,
+            )
+            db.add(sub)
+            db.commit()
+            db.refresh(sub)
+            return (
+                db.query(UserSubscription)
+                .options(joinedload(UserSubscription.package))
+                .filter(UserSubscription.id == sub.id)
+                .first()
+            )
+
         existing_sub = SubscriptionService._find_active_duplicate_sub(
             db, user.id, pkg, merchant_profile_id
         )
@@ -1503,6 +1542,60 @@ class SubscriptionService:
             admin_override=True,
             amount_paid=data.amount_paid,
         )
+
+    @staticmethod
+    def admin_approve_subscription(db: Session, subscription_id: int) -> UserSubscription:
+        sub = (
+            db.query(UserSubscription)
+            .options(joinedload(UserSubscription.package), joinedload(UserSubscription.user))
+            .filter(UserSubscription.id == subscription_id)
+            .first()
+        )
+        if not sub:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subscription not found.")
+        pkg = sub.package
+        now = datetime.now(timezone.utc)
+        if pkg and not SubscriptionService._is_registration_package(pkg):
+            other_ids = [
+                s.id
+                for s in SubscriptionService._list_active_upgrade_sources(
+                    db, sub.user_id, pkg, sub.merchant_profile_id
+                )
+                if s.id != sub.id
+            ]
+            if other_ids:
+                SubscriptionService._cancel_subscriptions_for_upgrade(db, other_ids)
+        sub.status = UserSubscriptionStatus.ACTIVE
+        sub.started_at = sub.started_at or now
+        if pkg and pkg.duration_days:
+            sub.expires_at = now + timedelta(days=pkg.duration_days)
+        db.commit()
+        db.refresh(sub)
+        if pkg and SubscriptionService._audience_value(pkg) == "USER":
+            SubscriptionService._apply_user_entitlements(db, sub.user_id)
+        elif sub.merchant_profile_id:
+            SubscriptionService._apply_merchant_entitlements(db, sub.merchant_profile_id)
+        return (
+            db.query(UserSubscription)
+            .options(joinedload(UserSubscription.package))
+            .filter(UserSubscription.id == sub.id)
+            .first()
+        )
+
+    @staticmethod
+    def admin_reject_subscription(db: Session, subscription_id: int) -> UserSubscription:
+        sub = (
+            db.query(UserSubscription)
+            .options(joinedload(UserSubscription.package))
+            .filter(UserSubscription.id == subscription_id)
+            .first()
+        )
+        if not sub:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subscription not found.")
+        sub.status = UserSubscriptionStatus.CANCELLED
+        db.commit()
+        db.refresh(sub)
+        return sub
 
     @staticmethod
     def list_user_subscriptions(
