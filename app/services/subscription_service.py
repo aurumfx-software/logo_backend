@@ -692,6 +692,27 @@ class SubscriptionService:
         return None
 
     @staticmethod
+    def _find_prior_package_subscription(
+        db: Session,
+        user_id: int,
+        pkg: SubscriptionPackage,
+        merchant_profile_id: Optional[int],
+    ) -> Optional[UserSubscription]:
+        query = db.query(UserSubscription).filter(
+            UserSubscription.package_id == pkg.id
+        )
+        if SubscriptionService._audience_value(pkg) == "MERCHANT":
+            query = query.filter(
+                UserSubscription.merchant_profile_id == merchant_profile_id
+            )
+        else:
+            query = query.filter(
+                UserSubscription.user_id == user_id,
+                UserSubscription.merchant_profile_id.is_(None),
+            )
+        return query.order_by(UserSubscription.id.desc()).first()
+
+    @staticmethod
     def _is_registration_package(pkg: Optional[SubscriptionPackage]) -> bool:
         if not pkg:
             return False
@@ -1262,6 +1283,16 @@ class SubscriptionService:
             merchant_profile_id = merchant.id
         else:
             merchant_profile_id = None
+
+        if SubscriptionService._money(pkg.price or Decimal("0.00")) == Decimal("0.00"):
+            previous_sub = SubscriptionService._find_prior_package_subscription(
+                db, user.id, pkg, merchant_profile_id
+            )
+            if previous_sub is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This zero-price package can only be subscribed to once.",
+                )
 
         now = datetime.now(timezone.utc)
         is_renew = bool(getattr(payload, "renew", False))

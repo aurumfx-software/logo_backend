@@ -38,6 +38,55 @@ def test_list_subscription_packages(client: TestClient):
     assert "USER_SELLER_500" in codes
 
 
+def test_zero_price_package_can_only_be_subscribed_to_once(
+    client: TestClient,
+    db_session: Session,
+):
+    from app.db.models.subscription import UserSubscription, UserSubscriptionStatus
+
+    admin = _create_user(db_session, "free.package.admin@example.com", UserRole.ADMIN)
+    admin_headers = _auth_headers(client, admin.email)
+    package_res = client.post(
+        "/api/v1/subscriptions/admin/packages",
+        headers=admin_headers,
+        json={
+            "code": "ZERO_ONCE_TEST",
+            "name": "Free One Time Plan",
+            "audience": "USER",
+            "price": 0,
+        },
+    )
+    assert package_res.status_code == 201, package_res.text
+    package_id = package_res.json()["data"]["id"]
+
+    user = _create_user(db_session, "free.package.user@example.com")
+    headers = _auth_headers(client, user.email)
+    payload = {"package_id": package_id}
+
+    first_res = client.post(
+        "/api/v1/subscriptions/subscribe",
+        headers=headers,
+        json=payload,
+    )
+    assert first_res.status_code == 201, first_res.text
+
+    subscription = (
+        db_session.query(UserSubscription)
+        .filter(UserSubscription.package_id == package_id)
+        .one()
+    )
+    subscription.status = UserSubscriptionStatus.CANCELLED
+    db_session.commit()
+
+    repeat_res = client.post(
+        "/api/v1/subscriptions/subscribe",
+        headers=headers,
+        json=payload,
+    )
+    assert repeat_res.status_code == 409
+    assert "only be subscribed to once" in repeat_res.json()["detail"]
+
+
 def test_user_subscribe_seller_plan(client: TestClient, db_session: Session):
     user = _create_user(db_session, "subuser@example.com")
     headers = _auth_headers(client, user.email)
