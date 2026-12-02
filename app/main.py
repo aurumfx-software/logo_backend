@@ -1,4 +1,5 @@
 import os
+import time
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -10,6 +11,11 @@ from fastapi.staticfiles import StaticFiles
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.cors_policy import apply_cors_headers, cors_middleware_settings, is_origin_allowed
+from app.core.security import decode_token
+from app.api.deps import resolve_access_token
+from app.db.database import SessionLocal
+from app.services.activity_log_service import ActivityLogService
+from starlette.concurrency import run_in_threadpool
 import app.db.models  # Ensure all SQLAlchemy models are registered
 
 
@@ -39,6 +45,69 @@ app = FastAPI(
 
 # CORS must not combine allow_origins=["*"] with allow_credentials=True (browser blocks preflight).
 _cors = _cors_settings()
+
+
+@app.middleware("http")
+async def log_api_request(request: Request, call_next):
+    """Record every versioned HTTP API request without storing request data or credentials."""
+    path = request.url.path
+    should_log = path.startswith(f"{settings.API_V1_STR.rstrip('/')}/") and request.method != "OPTIONS"
+    if not should_log:
+        return await call_next(request)
+
+    started_at = time.perf_counter()
+    response = None
+    try:
+        response = await call_next(request)
+        return response
+    finally:
+        try:
+            token = resolve_access_token(request, None)
+            user_id = None
+            if token:
+                try:
+                    payload = decode_token(token)
+                    if payload.get("type") == "access" and payload.get("sub"):
+                        user_id = int(payload["sub"])
+                except Exception:
+                    user_id = None
+
+            route = request.scope.get("route")
+            endpoint_path = getattr(route, "path", path)
+            details = {
+                "method": request.method,
+                "path": endpoint_path,
+                "status_code": response.status_code if response is not None else 500,
+                "duration_ms": round((time.perf_counter() - started_at) * 1000, 2),
+            }
+            client_ip = request.client.host if request.client else None
+            await run_in_threadpool(
+                _save_api_activity,
+                user_id,
+                request.method,
+                details,
+                client_ip,
+            )
+        except Exception:
+            # Activity logging must never change the API response.
+            pass
+
+
+def _save_api_activity(user_id, method, details, client_ip):
+    db = SessionLocal()
+    try:
+        ActivityLogService.log_activity(
+            db=db,
+            action=f"API_{method.upper()}",
+            entity_type="API_REQUEST",
+            user_id=user_id,
+            details=details,
+            ip_address=client_ip,
+        )
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
 
 
 @app.middleware("http")
