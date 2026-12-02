@@ -403,7 +403,27 @@ class AuthService:
                 detail="Email login is not allowed. Please sign in using your assigned Login ID and password.",
             )
         if "@" in identifier:
-            user = db.query(User).filter(func.lower(User.email) == identifier.lower()).first()
+            email_users = (
+                db.query(User)
+                .filter(func.lower(User.email) == identifier.lower())
+                .order_by(User.id.asc())
+                .all()
+            )
+            if len(email_users) > 1:
+                user = next(
+                    (
+                        candidate
+                        for candidate in email_users
+                        if any(
+                            verify_password(login_data.password, password_hash)
+                            for password_hash in (candidate.password_hash, candidate.password)
+                            if password_hash
+                        )
+                    ),
+                    email_users[0],
+                )
+            else:
+                user = email_users[0] if email_users else None
         else:
             user = db.query(User).filter(func.upper(User.login_id) == identifier.upper()).first()
 

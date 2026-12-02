@@ -362,13 +362,6 @@ class AdminService:
     ) -> User:
         """Create a new user with all 17 fields, including module access array and binary send_email."""
         clean_email = user_data.email.strip().lower()
-        existing_email = db.query(User).filter(User.email == clean_email).first()
-        if existing_email:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A user with this email already exists.",
-            )
-
         if user_data.phone:
             existing_phone = db.query(User).filter(User.phone == user_data.phone).first()
             if existing_phone:

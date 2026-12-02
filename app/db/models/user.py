@@ -67,7 +67,7 @@ class User(Base):
     user_code = Column(String(50), unique=True, index=True, nullable=True)
     login_id = Column(String(20), unique=True, index=True, nullable=True)
     name = Column(String(255), nullable=False)
-    email = Column(String(255), unique=True, index=True, nullable=False)
+    email = Column(String(255), index=True, nullable=False)
     phone = Column(String(50), unique=True, index=True, nullable=True)
     password = Column(String(255), nullable=True)
     password_hash = Column(String(255), nullable=True)  # stores hashed password

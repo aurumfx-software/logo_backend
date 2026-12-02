@@ -162,9 +162,12 @@ def test_admin_create_user_with_all_fields(client: TestClient, db_session: Sessi
     assert created_user["created_by"] == "ADM_1"
     assert created_user["created_at"] is not None
 
-    # 2. Test duplicate email prevents creation
-    dup_res = client.post("/api/v1/admin/users", json=payload, headers=admin_headers)
-    assert dup_res.status_code == 409
+    # 2. Duplicate email is allowed when creating an admin-managed user
+    duplicate_email_payload = {**payload, "name": "Field Executive Duplicate", "phone": "9876500003"}
+    dup_res = client.post("/api/v1/admin/users", json=duplicate_email_payload, headers=admin_headers)
+    assert dup_res.status_code == 201
+    assert dup_res.json()["email"] == created_user["email"]
+    assert dup_res.json()["id"] != created_user["id"]
 
     # 3. Test POST /api/v1/users endpoint
     payload2 = {
