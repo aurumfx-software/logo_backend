@@ -397,6 +397,8 @@ class AdminService:
             profile_picture=user_data.profile_picture,
         )
         db.add(new_user)
+        from app.services.auth_service import AuthService
+
         AuthService.assign_login_id(db, new_user)
         db.commit()
         db.refresh(new_user)
