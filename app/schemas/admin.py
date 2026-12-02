@@ -86,6 +86,15 @@ class AdminUserCreateRequest(BaseModel):
         return v
 
 
+class AdminUserCreatorInfo(BaseModel):
+    id: int
+    user_code: Optional[str] = None
+    login_id: Optional[str] = None
+    name: str
+    email: str
+    role: UserRole
+
+
 class AdminUserListItem(BaseModel):
     id: int
     user_code: Optional[str] = Field(None, description="Formatted user code, e.g. ADM_1, FLS_1, SAD_1", json_schema_extra={"example": "ADM_1"})
@@ -103,6 +112,7 @@ class AdminUserListItem(BaseModel):
     status: Optional[str] = "ACTIVE"
     last_active: Optional[datetime] = None
     created_by: Optional[str] = None
+    created_by_user: Optional[AdminUserCreatorInfo] = None
     is_active: bool = True
     is_suspended: bool = False
     is_verified: bool = False
@@ -140,6 +150,7 @@ class AdminUserDetailResponse(BaseModel):
     status: Optional[str] = "ACTIVE"
     last_active: Optional[datetime] = None
     created_by: Optional[str] = None
+    created_by_user: Optional[AdminUserCreatorInfo] = None
     is_active: bool = True
     is_suspended: bool = False
     is_verified: bool = False

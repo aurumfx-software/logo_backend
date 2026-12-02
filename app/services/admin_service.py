@@ -212,6 +212,48 @@ class AdminService:
             ),
         )
 
+    @staticmethod
+    def _creator_payload(creator: User):
+        return {
+            "id": creator.id,
+            "user_code": creator.user_code,
+            "login_id": getattr(creator, "login_id", None),
+            "name": creator.name,
+            "email": creator.email,
+            "role": creator.role,
+        }
+
+    @classmethod
+    def _created_by_users(cls, db: Session, created_by_values):
+        identifiers = {str(value).strip().lower() for value in created_by_values if value and str(value).strip()}
+        if not identifiers:
+            return {}
+
+        filters = [func.lower(User.user_code).in_(identifiers), func.lower(User.name).in_(identifiers)]
+        numeric_ids = {int(value) for value in identifiers if value.isdigit()}
+        if numeric_ids:
+            filters.append(User.id.in_(numeric_ids))
+        creators = db.query(User).filter(or_(*filters)).all()
+
+        by_code = {creator.user_code.lower(): creator for creator in creators if creator.user_code}
+        by_id = {str(creator.id): creator for creator in creators}
+        by_name = {}
+        for creator in creators:
+            by_name.setdefault(creator.name.lower(), creator)
+
+        resolved = {}
+        for identifier in identifiers:
+            creator = by_code.get(identifier) or by_id.get(identifier) or by_name.get(identifier)
+            if creator:
+                resolved[identifier] = cls._creator_payload(creator)
+        return resolved
+
+    @classmethod
+    def _created_by_user(cls, db: Session, created_by: Optional[str]):
+        if not created_by or not created_by.strip():
+            return None
+        return cls._created_by_users(db, [created_by]).get(created_by.strip().lower())
+
     @classmethod
     def list_users(
         cls,
@@ -261,6 +303,7 @@ class AdminService:
         order_clause = User.id.desc() if sort and sort.lower() == "desc" else User.id.asc()
         users = query.order_by(order_clause).offset(skip).limit(limit).all()
 
+        creator_map = cls._created_by_users(db, [u.created_by for u in users])
         items = []
         for u in users:
             sub_count = db.query(func.count(Logo.id)).filter(Logo.submitted_by_id == u.id).scalar() or 0
@@ -283,6 +326,7 @@ class AdminService:
                     status=u.status or ("ACTIVE" if u.is_active else "INACTIVE"),
                     last_active=u.last_active,
                     created_by=u.created_by,
+                    created_by_user=creator_map.get((u.created_by or "").strip().lower()),
                     is_active=u.is_active,
                     is_suspended=not u.is_active,
                     is_verified=u.is_verified,
@@ -341,6 +385,7 @@ class AdminService:
             status=user.status or ("ACTIVE" if user.is_active else "INACTIVE"),
             last_active=user.last_active,
             created_by=user.created_by,
+            created_by_user=cls._created_by_user(db, user.created_by),
             is_active=user.is_active,
             is_suspended=not user.is_active,
             is_verified=user.is_verified,
@@ -372,7 +417,11 @@ class AdminService:
 
         hashed_pwd = hash_password(user_data.password)
         assigned_role = user_data.role or UserRole.FIELD_STAFF
-        creator = user_data.created_by or (current_admin.user_code if current_admin and current_admin.user_code else (current_admin.name if current_admin else None))
+        creator = (
+            current_admin.user_code or current_admin.name
+            if current_admin
+            else user_data.created_by
+        )
 
         user_status = user_data.status or "ACTIVE"
         is_active = (user_status.upper() != "INACTIVE")
