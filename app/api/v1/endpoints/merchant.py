@@ -731,7 +731,7 @@ def list_merchants(
             )
     except Exception as exc:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            status_code=500,
             detail=f"Unable to load merchants: {exc}",
         ) from exc
 
