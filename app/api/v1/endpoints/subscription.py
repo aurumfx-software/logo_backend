@@ -480,7 +480,7 @@ def admin_approve_subscription(
     return {
         "success": True,
         "message": f"Subscription #{subscription_id} approved and activated",
-        "data": AdminSubscriberItemResponse.model_validate(item).model_dump(mode="json"),
+        "data": UserSubscriptionResponse.model_validate(item).model_dump(mode="json"),
     }
 
 
@@ -504,5 +504,5 @@ def admin_reject_subscription(
     return {
         "success": True,
         "message": f"Subscription #{subscription_id} rejected",
-        "data": AdminSubscriberItemResponse.model_validate(item).model_dump(mode="json"),
+        "data": UserSubscriptionResponse.model_validate(item).model_dump(mode="json"),
     }
