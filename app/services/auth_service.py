@@ -524,6 +524,7 @@ class AuthService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
         user = None
+        profile = None
         if raw.isdigit():
             number = int(raw)
             from app.db.models.merchant import MerchantProfile
@@ -552,6 +553,46 @@ class AuthService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
         role = UserRole.coerce(user.role)
+        if role in {UserRole.SUPER_ADMIN, UserRole.ADMIN} and profile is not None:
+            # Admin-created merchant profiles may have user_id pointing to the creating admin;
+            # resolve or provision a dedicated MERCHANT user for that store profile.
+            merchant_user = None
+            if profile.email:
+                merchant_user = (
+                    db.query(User)
+                    .filter(
+                        User.email == profile.email,
+                        User.role.notin_([UserRole.SUPER_ADMIN, UserRole.ADMIN]),
+                    )
+                    .first()
+                )
+            if merchant_user is None:
+                base_login = f"MRC{profile.id}"
+                candidate_login = base_login
+                suffix = 1
+                while db.query(User).filter(User.login_id == candidate_login).first() is not None:
+                    candidate_login = f"{base_login}_{suffix}"
+                    suffix += 1
+                merchant_user = User(
+                    name=(profile.owner_name or profile.business_name or f"Merchant {profile.id}").strip(),
+                    email=(profile.email or f"merchant_{profile.id}@logoapp.local").strip(),
+                    phone=profile.phone,
+                    role=UserRole.MERCHANT,
+                    login_id=candidate_login,
+                    district=profile.district,
+                    city=profile.city,
+                    is_active=True,
+                    is_verified=True,
+                    status="ACTIVE",
+                )
+                db.add(merchant_user)
+                db.flush()
+            profile.user_id = merchant_user.id
+            db.commit()
+            db.refresh(merchant_user)
+            user = merchant_user
+            role = UserRole.coerce(user.role)
+
         if role in {UserRole.SUPER_ADMIN, UserRole.ADMIN}:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

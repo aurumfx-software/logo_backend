@@ -1377,7 +1377,7 @@ class SubscriptionService:
                 amount_paid=paid,
                 currency=pkg.currency,
                 payment_reference=payload.payment_reference,
-                started_at=None,
+                started_at=now,
                 expires_at=None,
             )
             db.add(sub)
