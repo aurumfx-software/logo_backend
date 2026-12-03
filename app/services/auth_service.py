@@ -573,9 +573,24 @@ class AuthService:
                 while db.query(User).filter(User.login_id == candidate_login).first() is not None:
                     candidate_login = f"{base_login}_{suffix}"
                     suffix += 1
+                admin_collision = (
+                    profile.email
+                    and db.query(User)
+                    .filter(
+                        User.email == profile.email,
+                        User.role.in_([UserRole.SUPER_ADMIN, UserRole.ADMIN]),
+                    )
+                    .first()
+                    is not None
+                )
+                safe_email = (
+                    profile.email.strip()
+                    if (profile.email and not admin_collision)
+                    else f"merchant_{profile.id}@logoapp.local"
+                )
                 merchant_user = User(
                     name=(profile.owner_name or profile.business_name or f"Merchant {profile.id}").strip(),
-                    email=(profile.email or f"merchant_{profile.id}@logoapp.local").strip(),
+                    email=safe_email,
                     phone=profile.phone,
                     role=UserRole.MERCHANT,
                     login_id=candidate_login,
