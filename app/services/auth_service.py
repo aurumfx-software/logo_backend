@@ -552,11 +552,10 @@ class AuthService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
         role = UserRole.coerce(user.role)
-        allowed = {UserRole.MERCHANT} if merchant_only else {UserRole.MERCHANT, UserRole.FIELD_STAFF}
-        if role not in allowed:
+        if role in {UserRole.SUPER_ADMIN, UserRole.ADMIN}:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only a merchant or a customer can be impersonated.",
+                detail="Cannot impersonate an admin account.",
             )
 
         account_status = (user.status or "ACTIVE").strip().upper()
