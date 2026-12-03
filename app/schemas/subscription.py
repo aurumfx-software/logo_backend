@@ -129,7 +129,7 @@ class UserSubscriptionResponse(BaseModel):
     days_remaining: Optional[int] = None
     currency: str
     payment_reference: Optional[str] = None
-    started_at: datetime
+    started_at: Optional[datetime] = None
     expires_at: Optional[datetime] = None
     cancelled_at: Optional[datetime] = None
 
@@ -354,6 +354,7 @@ class SubscriptionRazorpayVerifyRequest(BaseModel):
     merchant_profile_id: Optional[int] = None
     renew: bool = False
     upgrade: bool = False
+    request_approval: bool = False
     razorpay_order_id: str = Field(..., min_length=4, max_length=64)
     razorpay_payment_id: str = Field(..., min_length=4, max_length=64)
     razorpay_signature: str = Field(..., min_length=8, max_length=128)
@@ -378,7 +379,7 @@ class AdminSubscriberItemResponse(BaseModel):
     duration_days: Optional[int] = None
     days_remaining: Optional[int] = None
     payment_reference: Optional[str] = None
-    started_at: datetime
+    started_at: Optional[datetime] = None
     expires_at: Optional[datetime] = None
     cancelled_at: Optional[datetime] = None
     features: List[str] = Field(default_factory=list)

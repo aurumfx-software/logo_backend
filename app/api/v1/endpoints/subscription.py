@@ -216,9 +216,14 @@ def verify_subscription_razorpay_payment(
     db: Session = Depends(get_db),
 ) -> StandardResponse[UserSubscriptionResponse]:
     sub = SubscriptionService.verify_razorpay_and_subscribe(db=db, user=current_user, payload=payload)
+    message = (
+        "Razorpay payment verified; subscription request sent for admin approval."
+        if str(getattr(sub.status, "value", sub.status)).upper() == "PENDING"
+        else "Razorpay payment verified and subscription activated successfully"
+    )
     return success_response(
         data=SubscriptionService._subscription_to_response(sub),
-        message="Razorpay payment verified and subscription activated successfully",
+        message=message,
     )
 
 
@@ -238,9 +243,14 @@ def subscribe_to_package(
     db: Session = Depends(get_db),
 ) -> StandardResponse[UserSubscriptionResponse]:
     sub = SubscriptionService.subscribe(db=db, user=current_user, payload=payload)
+    message = (
+        "Subscription request sent for admin approval."
+        if str(getattr(sub.status, "value", sub.status)).upper() == "PENDING"
+        else "Subscription activated successfully"
+    )
     return success_response(
         data=SubscriptionService._subscription_to_response(sub),
-        message="Subscription activated successfully",
+        message=message,
     )
 
 

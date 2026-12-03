@@ -1243,6 +1243,7 @@ class SubscriptionService:
         allow_duplicate: bool = False,
     ) -> UserSubscription:
         SubscriptionService._expire_due_subscriptions(db, user.id)
+        request_approval = bool(getattr(payload, "request_approval", False)) and not admin_override
         pkg = SubscriptionService._resolve_package(db, payload)
         is_mandatory_reg = str(pkg.code or "").strip().upper() == "MERCHANT_REGISTER_1000"
         if not pkg.is_active and not admin_override and not is_mandatory_reg:
@@ -1275,7 +1276,7 @@ class SubscriptionService:
                 )
             merchant = SubscriptionService._assert_merchant_access(db, user, merchant.id)
             status_ok = SubscriptionService._is_merchant_approved(merchant)
-            if not keep_pending and not status_ok and not is_mandatory_reg:
+            if not keep_pending and not request_approval and not status_ok and not is_mandatory_reg:
                 merchant.status = "APPROVED"
                 merchant.approval_status = "APPROVED"
                 db.commit()
@@ -1297,7 +1298,6 @@ class SubscriptionService:
         now = datetime.now(timezone.utc)
         is_renew = bool(getattr(payload, "renew", False))
         is_upgrade = bool(getattr(payload, "upgrade", False)) and not is_renew
-
         upgrade_quote: Optional[Dict[str, Any]] = None
         if is_upgrade:
             upgrade_quote = SubscriptionService.compute_upgrade_quote(
@@ -1310,9 +1310,10 @@ class SubscriptionService:
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="Upgrade payment amount does not match the quoted price after plan credit.",
                     )
-            SubscriptionService._cancel_subscriptions_for_upgrade(
-                db, upgrade_quote.get("credited_subscription_ids") or []
-            )
+            if not request_approval:
+                SubscriptionService._cancel_subscriptions_for_upgrade(
+                    db, upgrade_quote.get("credited_subscription_ids") or []
+                )
 
         if not is_renew and not is_mandatory_reg and not is_upgrade and not admin_override:
             existing_others = SubscriptionService._list_active_upgrade_sources(
@@ -1330,9 +1331,10 @@ class SubscriptionService:
                     upgrade_quote = SubscriptionService.compute_upgrade_quote(
                         db, user.id, pkg, merchant_profile_id
                     )
-                    SubscriptionService._cancel_subscriptions_for_upgrade(
-                        db, upgrade_quote.get("credited_subscription_ids") or []
-                    )
+                    if not request_approval:
+                        SubscriptionService._cancel_subscriptions_for_upgrade(
+                            db, upgrade_quote.get("credited_subscription_ids") or []
+                        )
                 elif new_price == top_price:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
@@ -1349,7 +1351,7 @@ class SubscriptionService:
             if amount_paid is not None
             else (upgrade_quote["amount_due"] if upgrade_quote else pkg.price)
         )
-        if getattr(payload, "request_approval", False) and not admin_override:
+        if request_approval:
             pending_existing = (
                 db.query(UserSubscription)
                 .filter(
@@ -1871,6 +1873,7 @@ class SubscriptionService:
             payment_reference=payment_id or order_id,
             renew=bool(getattr(payload, "renew", False)),
             upgrade=is_upgrade and not bool(getattr(payload, "renew", False)),
+            request_approval=bool(getattr(payload, "request_approval", False)),
         )
         return SubscriptionService.subscribe(
             db=db,
