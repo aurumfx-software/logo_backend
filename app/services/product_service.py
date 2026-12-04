@@ -9,6 +9,7 @@ from sqlalchemy import and_, inspect, or_, desc, text
 from sqlalchemy.orm import Session
 
 from app.db.models.user import User, UserRole
+from app.db.models.fulfillment import PlatformSetting
 from app.db.models.product import (
     CartItem,
     CustomerProduct,
@@ -108,6 +109,8 @@ class ProductService:
             return
         conn = db.connection()
         inspector = inspect(conn)
+        if "platform_settings" not in inspector.get_table_names():
+            PlatformSetting.__table__.create(bind=conn, checkfirst=True)
         if "product_orders" not in inspector.get_table_names():
             ProductOrder.__table__.create(bind=conn, checkfirst=True)
             for table in (
@@ -401,6 +404,68 @@ class ProductService:
         db.commit()
         db.refresh(product)
         return product
+
+    SELLER_PRODUCT_LIMIT_KEY = "max_products_per_seller"
+
+    @staticmethod
+    def get_seller_product_limit(db: Session) -> int:
+        ProductService.ensure_order_schema(db)
+        row = (
+            db.query(PlatformSetting)
+            .filter(PlatformSetting.key == ProductService.SELLER_PRODUCT_LIMIT_KEY)
+            .first()
+        )
+        if not row:
+            return 0
+        try:
+            return max(0, int(row.value))
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def set_seller_product_limit(db: Session, max_products: int) -> int:
+        ProductService.ensure_order_schema(db)
+        limit_val = max(0, int(max_products))
+        row = (
+            db.query(PlatformSetting)
+            .filter(PlatformSetting.key == ProductService.SELLER_PRODUCT_LIMIT_KEY)
+            .first()
+        )
+        if row:
+            row.value = str(limit_val)
+        else:
+            row = PlatformSetting(key=ProductService.SELLER_PRODUCT_LIMIT_KEY, value=str(limit_val))
+            db.add(row)
+        db.commit()
+        return limit_val
+
+    @staticmethod
+    def get_seller_product_count(db: Session, seller_id: int) -> int:
+        return (
+            db.query(CustomerProduct)
+            .filter(
+                CustomerProduct.seller_id == seller_id,
+                CustomerProduct.parent_product_id.is_(None),
+            )
+            .count()
+        )
+
+    @staticmethod
+    def assert_seller_product_limit(db: Session, seller: User, is_variant: bool = False) -> None:
+        if is_variant:
+            return
+        limit_val = ProductService.get_seller_product_limit(db)
+        if limit_val <= 0:
+            return
+        current_count = ProductService.get_seller_product_count(db, seller.id)
+        if current_count >= limit_val:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Product limit reached: Admin allows a maximum of {limit_val} "
+                    f"product(s) per seller ({current_count}/{limit_val} used)."
+                ),
+            )
 
     @staticmethod
     def create_product(db: Session, seller: User, data: ProductCreateRequest) -> CustomerProduct:

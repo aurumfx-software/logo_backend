@@ -556,7 +556,7 @@ def list_activity_logs(
     entity_type: Optional[str] = Query(None, description="Filter by entity type (e.g. MERCHANT, USER)"),
     user_id: Optional[int] = Query(None, description="Filter by performing user ID"),
     skip: int = Query(0, ge=0),
-    limit: int = Query(50, ge=1, le=100),
+    limit: int = Query(100, ge=1, le=100),
     current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> StandardListResponse[ActivityLogResponse]:

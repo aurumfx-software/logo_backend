@@ -624,8 +624,59 @@ def create_customer_product(
     from app.services.subscription_service import SubscriptionService
 
     SubscriptionService.assert_can_sell(db, seller)
+    ProductService.assert_seller_product_limit(
+        db,
+        seller,
+        is_variant=bool(data.parent_product_id),
+    )
     product = ProductService.create_product(db=db, seller=seller, data=data)
     return _product_response(product)
+
+
+@router.get(
+    "/products/seller-limit",
+    summary="Get global max products per seller limit and caller's current count",
+)
+def get_seller_product_limit(
+    current_user: Optional[User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    limit_val = ProductService.get_seller_product_limit(db)
+    current_count = ProductService.get_seller_product_count(db, current_user.id) if current_user else 0
+    return {
+        "success": True,
+        "max_products_per_seller": limit_val,
+        "current_count": current_count,
+    }
+
+
+@router.put(
+    "/admin/products/seller-limit",
+    summary="Admin: Set max products per seller limit (0 = unlimited)",
+)
+def set_seller_product_limit(
+    payload: dict,
+    db: Session = Depends(get_db),
+    admin: User = Depends(get_admin_user_flexible),
+):
+    raw_limit = payload.get("max_products_per_seller", 0)
+    try:
+        limit_int = max(0, int(raw_limit))
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="max_products_per_seller must be a non-negative integer",
+        )
+    saved = ProductService.set_seller_product_limit(db, limit_int)
+    return {
+        "success": True,
+        "max_products_per_seller": saved,
+        "message": (
+            "Seller product limit removed (unlimited)"
+            if saved == 0
+            else f"Seller product limit updated to {saved} product(s) per seller"
+        ),
+    }
 
 
 @router.get(

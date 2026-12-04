@@ -608,10 +608,10 @@ class AuthService:
             user = merchant_user
             role = UserRole.coerce(user.role)
 
-        if role in {UserRole.SUPER_ADMIN, UserRole.ADMIN}:
+        if role == UserRole.SUPER_ADMIN:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Cannot impersonate an admin account.",
+                detail="Cannot impersonate the Super Admin account.",
             )
 
         account_status = (user.status or "ACTIVE").strip().upper()
